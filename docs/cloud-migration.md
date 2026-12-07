@@ -2,7 +2,7 @@
 
 部署代码与日常开发代码使用同一 Git 仓库。服务器使用 Ubuntu 24.04、Docker Compose PostgreSQL 17/pgvector，以及 systemd 管理的 Python API。数据库仅绑定 127.0.0.1:5433，API 绑定 127.0.0.1:8080。
 
-## 尚未备案时访问
+## 域名与 SSH 访问
 
 使用 `deploy/nginx-search-private.conf`，Nginx 仅监听 127.0.0.1:8081。此配置保留为 SSH 隧道入口。
 
@@ -12,9 +12,11 @@
 ssh -N -L 127.0.0.1:8801:127.0.0.1:8081 dutch-corpus-server
 ```
 
-然后访问 http://127.0.0.1:8801 。隧道关闭不影响服务器后台服务。域名上线仍需完成备案、域名解析、HTTPS 配置及公网验证。
+然后访问 http://127.0.0.1:8801 。隧道关闭不影响服务器后台服务。
 
-经授权的临时 IPv4 预览使用 `deploy/nginx-search-public-ip.conf`，入口为 http://39.106.117.93/ （HTTP）。该配置与私有隧道入口并存，只开放 Nginx 的 80 端口，API 和数据库仍在回环地址监听。配置中的 `server_name` 必须随服务器 IPv4 更新；未知 Host 返回 404。入口保留 Nginx 和应用两层限流、原有模型累计预算限制。关闭临时预览时，移除对应 sites-enabled 链接并执行 `nginx -t && systemctl reload nginx`。
+2026-12-07 用户确认备案通过：沪ICP备2026002857号-2（荷兰语在线词典）。阿里云 DNS 已添加 @ 与 www 的 A 记录，均指向 39.106.117.93，TTL 600 秒。http://nederlands.com.cn/ 和 http://www.nederlands.com.cn/ 已验证可访问，查词接口正常；页脚附备案号与工信部备案查询链接。当前尚未配置 HTTPS。
+
+公网域名及保留的 IPv4 入口使用 `deploy/nginx-search-public-ip.conf`，入口为 http://nederlands.com.cn/ 及 http://39.106.117.93/ （HTTP）。该配置与私有隧道入口并存，只开放 Nginx 的 80 端口，API 和数据库仍在回环地址监听。配置中的 `server_name` 必须随服务器 IPv4 更新；未知 Host 返回 404。入口保留 Nginx 和应用两层限流、原有模型累计预算限制。关闭临时预览时，移除对应 sites-enabled 链接并执行 `nginx -t && systemctl reload nginx`。
 
 ## 路径与密钥
 
