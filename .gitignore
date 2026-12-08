@@ -46,3 +46,7 @@ draft_*_folder/
 # Local browser verification artifacts
 .playwright-cli/
 output/playwright/
+
+# React intermediate build; frontend/site is the deployable, versioned output.
+frontend/dist/
+frontend/site/index.html.next

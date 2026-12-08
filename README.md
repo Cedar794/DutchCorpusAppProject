@@ -10,7 +10,9 @@
 
 ## 本地开发
 
-使用 Python 3.12，前端为原生 HTML/CSS/JavaScript，无 Node 构建步骤。
+后端使用 Python 3.12。前端已重构为 React 19、Tailwind CSS v4 与 WebGL2 液态玻璃控件，使用 Node.js 22.12+ 构建。
+
+前端开发：`cd frontend && npm ci && npm run dev`；构建发布：`npm run build:site`。默认开发代理连接线上 API；按意思找词只有显式提交才调用模型。以下方式可运行已构建页面和本地后端：
 
 ```bash
 python3.12 -m venv .venv
