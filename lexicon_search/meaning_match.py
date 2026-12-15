@@ -73,6 +73,29 @@ def build_phrase_index(phrases) -> dict[str, dict[int, PhraseGloss]]:
     return {**equivalents, **direct}
 
 
+def phrase_options(key: str, index: dict[str, dict[int, PhraseGloss]]) -> tuple[PhraseGloss, ...]:
+    """Propose complete expressions embedded in a longer description.
+
+    A proposal is never a literal match. For example "hardly ever" can be
+    quoted in a question about its opposite. Only a successful sense
+    selection can make a proposal appear in the response.
+    """
+    if not key or key in index:
+        return ()
+    matches = {}
+    for term, entries in index.items():
+        if term not in key:
+            continue
+        if _HAN_CHAR.search(term):
+            if len(_HAN_CHAR.findall(term)) < 3:
+                continue
+        elif (" " not in term or not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", key)):
+            continue
+        for entry in entries.values():
+            matches[entry] = max(matches.get(entry, 0), len(term))
+    return tuple(sorted(matches, key=lambda x: (-matches[x], x.spelling, x.sense_id))[:5])
+
+
 def is_description(query: str) -> bool:
     """Distinguish a definition from a short term or translation."""
     key = gloss_key(query)
@@ -125,6 +148,7 @@ def build_gloss_index(rows) -> dict[str, tuple[str, ...]]:
 class GlossMatch:
     boost: float = 0.0
     complete: bool = False
+    phrase: PhraseGloss | None = None
 
 
 def _matches_object_slot(query: str, term: str) -> bool:

@@ -10,8 +10,7 @@ from dataclasses import dataclass
 import httpx
 
 from lexicon_search.api_budget import BudgetUnavailable
-from lexicon_search.models import SemanticCandidate
-from lexicon_search.sense_selection import request_body, selected_senses
+from lexicon_search.sense_selection import Choice, Option, request_body, selected_senses
 
 
 PROMPT_VERSION = 'rewrite-v2'
@@ -54,6 +53,8 @@ def constraints_preserved(original: str, rewritten: str) -> bool:
     terms = ('not','no','never','without','except','niet','geen','nooit','zonder','behalve',
              "don't","doesn't","isn't","aren't","wasn't","weren't","can't","cannot",
              "mustn't","shouldn't","won't","couldn't","wouldn't",
+             'almost','nearly','hardly','rarely','barely','seldom','bijna','vrijwel','zelden','amper',
+             'nauwelijks','几乎','差点','差一点','近乎','很少','偶尔','从未','从不',
              'noun','verb','adjective','adverb','zelfstandig naamwoord','werkwoord',
              'bijvoeglijk naamwoord','bijwoord','名词','动词','形容词','副词','不','没','未','无','非')
     for term in terms:
@@ -96,7 +97,7 @@ class BailianQueryRewriter:
                     raise ValueError('Incomplete completion')
                 return json.loads(choices[0]['message']['content'])
 
-    async def select_senses(self, query: str, candidates: list[SemanticCandidate]) -> tuple[int, ...] | None:
+    async def select_senses(self, query: str, candidates: list[Option]) -> tuple[Choice, ...] | None:
         """Share the rewrite client's budget and concurrency guard. Never retry."""
         if (not self.enabled or not self.api_key or self.gate.locked()
                 or self.clock() < max(self.selection_until, self.circuit_until)):

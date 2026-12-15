@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 import httpx
 
 from lexicon_search.api_budget import BudgetUnavailable
-from lexicon_search.meaning_match import PhraseGloss, build_phrase_index, match_gloss
+from lexicon_search.meaning_match import PhraseGloss, build_phrase_index, match_gloss, phrase_options
 from lexicon_search.models import RelatedResult, SemanticCandidate
-from lexicon_search.query_rewrite import BailianQueryRewriter, RewriteResult
+from lexicon_search.query_rewrite import BailianQueryRewriter, RewriteResult, constraints_preserved
 from lexicon_search.semantic import SemanticSearchEngine
 from lexicon_search.service import SearchService
 from lexicon_search.sense_selection import request_body, selected_senses
@@ -36,6 +36,66 @@ async def search(e, q, limit=10):
 
 
 class PrecisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_full_expression_can_win_over_a_contradictory_fragment(self):
+        phrase = PhraseGloss("voor bijna niets", 18, "hash18", "几乎没花钱", "for almost nothing", None)
+        hits = [sense(17, "gratis", "免费地", "free of charge", .73),
+                sense(18, "voor", "以……的价格", "at a price", .18)]
+        selector = AsyncMock(return_value=(phrase,))
+        e = engine(hits, phrases=[phrase], selector=selector)
+        result = await search(e, "价格低到几乎没花钱")
+        self.assertEqual(e.repository.match_senses.await_args.kwargs["gloss_hashes"], ("hash18",))
+        self.assertEqual(selector.await_args.args[1], [phrase, hits[0]])
+        self.assertEqual(len(result["results"]), 1)
+        hit = result["results"][0]
+        self.assertEqual(hit["matched_phrase"], phrase.public())
+        self.assertEqual(hit["matched_sense"]["translation_zh"], "以……的价格")
+        self.assertEqual(hit["matched_sense"]["semantic_score"], .18)
+        self.assertNotIn("phrase_match", hit["matched_reason"])
+        self.assertIn("sense_selection", hit["matched_reason"])
+        e.repository.load_related_results.assert_not_awaited()
+
+    async def test_quoted_fragment_does_not_self_select_or_change_the_index(self):
+        phrase = PhraseGloss("bijna gratis", 15, "hash", "几乎免费", "almost free", None)
+        hits = [sense(15, "bijna", "几乎", "almost")]
+        for response in (None, (), (15,)):
+            selector = AsyncMock(return_value=response)
+            e = engine(hits, phrases=[phrase], selector=selector)
+            before = dict(e.repository.phrase_index)
+            result = await search(e, "与几乎免费相反的意思")
+            self.assertTrue(all("matched_phrase" not in r for r in result["results"]))
+            literal = await search(e, "几乎免费")
+            self.assertEqual(literal["results"][0]["matched_phrase"], phrase.public())
+            self.assertEqual(e.repository.phrase_index, before)
+            selector.assert_awaited_once()
+
+    async def test_two_phrase_choices_can_share_an_underlying_sense(self):
+        a = PhraseGloss("bijna nooit", 42, "nooit", "几乎从不", "almost never", None)
+        b = PhraseGloss("nog nooit", 42, "nooit", "从来没有", "never before", None)
+        hits = [sense(42, "nooit", "从不", "never")]
+        e = engine(hits, phrases=[a, b], selector=AsyncMock(return_value=(b, a, 42)))
+        result = await search(e, "几乎从不和从来没有之中，表示零次的是哪一个")
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(result["results"][0]["matched_phrase"], b.public())
+        self.assertEqual(e.repository.match_senses.await_args.kwargs["gloss_hashes"], ("nooit",))
+
+    def test_phrase_proposals_require_boundaries_and_are_limited(self):
+        phrase = PhraseGloss("op tijd", 2, "tijd", "准时", "on time", None)
+        index = build_phrase_index([phrase])
+        self.assertFalse(phrase_options("op tijd", index))
+        self.assertFalse(phrase_options("on timer", index))
+        self.assertFalse(phrase_options("不太准时", index))
+        self.assertEqual(phrase_options("arrive on time!", index), (phrase,))
+        many = [PhraseGloss("at home " + str(i), i, str(i), "在家里", "at home", None)
+                for i in range(10)]
+        self.assertEqual(len(phrase_options("living at home", build_phrase_index(many))), 5)
+
+    def test_rewrite_must_preserve_approximation_and_frequency(self):
+        for original, changed in [("几乎免费", "免费"), ("很少发生", "发生"),
+                                  ("almost free", "free"), ("bijna nooit", "nooit"),
+                                  ("barely enough", "enough"), ("nauwelijks iets", "iets")]:
+            self.assertFalse(constraints_preserved(original, changed))
+            self.assertTrue(constraints_preserved(original, original))
+
     async def test_exact_term_never_padded_with_neighbours(self):
         hits = [sense(22550, "weerstand", "电阻器", "resistor", .35, lid=5472, order=3),
                 sense(6405, "weerstand", "电阻", "resistance", .89, lid=5472)]
@@ -133,6 +193,16 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected_senses({"matches": [2, 1]}, self.hits, size), (102, 101))
         self.assertEqual(selected_senses({"matches": []}, self.hits, size), ())
         self.assertEqual(request_body('x' * 5000, self.hits, "qwen3.7-flash")[1], 0)
+
+    def test_phrase_selection_preserves_published_spelling_only(self):
+        a = PhraseGloss("bijna nooit", 42, "hash", "几乎从不", "almost never", None)
+        b = PhraseGloss("nog nooit", 42, "hash", "从来没有", "never before", None)
+        candidates = [a, b, *self.hits]
+        body, size = request_body("almost never vs never before", candidates, "qwen3.7-flash")
+        sent = json.loads(body["messages"][1]["content"])
+        self.assertEqual(sent["options"][1], [2, "nog nooit", "PHRASE", "从来没有", "never before"])
+        self.assertEqual(selected_senses({"matches": [2, 3]}, candidates, size), (b, 101))
+        self.assertLessEqual(len(httpx.Request("POST", "https://example.test", json=body).content), 4096)
 
     def test_no_generated_ids_or_explanations_accepted(self):
         for value in ([0], [101], [-1], [True], ["2"], [1, 1], [1.0], [1, 2, 3, 4, 5, 6], None, "1"):

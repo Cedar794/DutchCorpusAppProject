@@ -112,8 +112,10 @@ def create_app(service: Any = None, *, service_context=None, limiter=None, max_s
             raise HTTPException(503, 'Semantic search is not enabled')
         try:
             return await live.semantic_search(request.query.strip(), request.limit, request.include_related)
-        except (httpx.HTTPError, ValueError, asyncpg.PostgresError, ConnectionError, TimeoutError):
-            logging.getLogger(__name__).warning('Semantic provider request failed')
+        except (httpx.HTTPError, ValueError, asyncpg.PostgresError, ConnectionError, TimeoutError) as exc:
+            # Only log the failure class. The message or a traceback could
+            # include input text, URLs, provider payloads or database values.
+            logging.getLogger(__name__).warning('Semantic search unavailable (%s)', type(exc).__name__)
             raise HTTPException(503, 'Semantic search is temporarily unavailable') from None
 
     return app

@@ -114,7 +114,13 @@ class LifespanTests(unittest.TestCase):
         self.assertEqual(c.post('/semantic-search', json={'query': 'house'}).status_code, 503)
         service.semantic_engine = True
         service.semantic_search = AsyncMock(side_effect=httpx.ConnectError('sensitive'))
-        self.assertEqual(c.post('/semantic-search', json={'query': 'house'}).status_code, 503)
+        with self.assertLogs('lexicon_search.api', level='WARNING') as captured:
+            response = c.post('/semantic-search', json={'query': 'house'})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {'detail': 'Semantic search is temporarily unavailable'})
+        self.assertEqual([r.getMessage() for r in captured.records],
+                         ['Semantic search unavailable (ConnectError)'])
+        self.assertIsNone(captured.records[0].exc_info)
 
     def test_initialization_failure_closes_pool(self):
         from scripts.run_search_service import service_context

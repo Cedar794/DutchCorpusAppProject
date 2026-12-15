@@ -149,7 +149,7 @@ GET /entries/1?form_offset=50
 - `results` 是主结果数组，每项含词头、entry_url、分级、score、matched_sense 和 matched_reason。
 - `matched_sense` 有 sense_id、荷英中简明释义及 semantic_score（原始向量相似度）。
 - `matched_reason` 记录原始相似度、词频和分级加分。可选的 `phrase_match`、`gloss_match`、`sense_selection` 分别记录搭配匹配、译义匹配和候选筛选对排序的影响。最终 score 可能超过 1，不能当成准确率。
-- `matched_phrase` 存在时优先展示命中的完整搭配。进入详情时保留搭配的拼写及 `sense_id`。
+- `matched_phrase` 存在时优先展示命中的完整搭配。进入详情时保留搭配的拼写及 `sense_id`。搭配可以由整句译义直接命中，也可在较长描述中由候选选择返回。后者可能只有 `sense_selection` 加分。展示时以 `matched_phrase` 为准。
 - 学习版只从首条直接命中的义项读取关联词。首条为固定搭配时跳过扩展。`related_results` 展示为独立的关联词区域。`source_result_lemma_id` 和可空的 `source_result_sense_id` 指向主结果。`lemma_id`、`entry_url` 和可空的 `matched_sense` 指向关联词及其目标义项。使用目标的 `level` 和 `matched_sense.sense_id`，不要用来源 ID 跳转。`relation_type`、`source`、`score` 说明关系和排序，关联词的 `matched_sense` 不含向量分数。
 - `query_rewrite`：实际用于检索的 query、status、model、prompt_version。rewritten 表示改写，unchanged 表示调用后保留原文；其他状态为关闭、未配置或回退原因。完整状态枚举见类型文件。
 

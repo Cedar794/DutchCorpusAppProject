@@ -131,7 +131,15 @@ SAME_SPELLING = {
     'bevatten': 'bevat', 'bewegen': 'bewogen',
 }
 COLLOCATIONS = (
+    ('boodschappen doen', 'boodschap', '食品杂货'), ('een boodschap doen', 'boodschap', '差事'),
+    ('zou u mij kunnen helpen', 'zullen', '委婉'), ('zullen we', 'zullen', '提议'),
+    ('je hoeft niet te komen', 'hoeven', '需要'), ('je mag niet komen', 'mogen', '获准'),
+    ('dat wil zeggen', 'willen', '意指'), ('bijna gemist', 'missen', '错过'),
     ('voor een schijntje', 'schijntje', '极低'), ('ten zeerste', 'zeer', '非常'),
+    ('bijna gratis', 'bijna', '几乎'), ('tegen betaling', 'betaling', '支付'),
+    ('nog nooit', 'nooit', '从不'), ('bijna nooit', 'nooit', '从不'),
+    ('net op tijd', 'net', '正好'), ('ruim op tijd', 'ruim', '绰绰有余'),
+    ('te vroeg', 'vroeg', '提早'), ('geen cent betalen', 'cent', '一分钱'),
     ('om de', 'om', '每隔'), ('om de dag', 'om', '每隔'),
     ('aandacht schenken aan', 'schenken', '关注'), ('in koor', 'koor', '齐声'),
     ("met z'n vieren", 'vieren', '四个人'), ('arm aan', 'arm', '含量低'),
@@ -162,7 +170,29 @@ def check(ok, word, problem):
         raise ValueError(f'Usage case failed for {word!r}: {problem}')
 
 
+async def check_auxiliary_and_corpus(service):
+    for form in ('zou', 'zouden'):
+        match = (await service.lookup(form))['best_match']
+        check(match and match['lemma'] == 'zullen' and not match.get('reading'),
+              form, 'ambiguous auxiliary form')
+    entry = await service.entry(match['lemma_id'], sense_limit=50)
+    for term in ('假设', '委婉', '据说', '推测', '提议'):
+        check(any(term in s['translation_zh'] and s['pos'] == 'AUX'
+                  for s in entry['senses']['items']), 'zullen', term)
+    translations = []
+    for lid, eid in ((1066, 7138), (2468, 7139)):
+        entry = await service.entry(lid, example_limit=20)
+        example = next((e for e in entry['corpus_examples']['items']
+                        if e['lemma_example_id'] == eid), None)
+        check(example and 'kennissen' in example['ex_nl'], eid, 'missing corpus example')
+        zh = next(t['translation'] for t in example['translations'] if t['lang'] == 'zh')
+        check('熟人' in zh and '一位' not in zh, eid, 'kennissen is plural')
+        translations.append(zh)
+    check(len(set(translations)) == 1, 'kennissen', 'conflicting translations of shared example')
+
+
 async def verify_usage(service):
+    await check_auxiliary_and_corpus(service)
     tested = set()
     for line in CASES:
         key, word, tags, *terms = line.split()
@@ -240,6 +270,7 @@ async def verify_usage(service):
     for spelling, head in (
         ('overlegd', 'overleggen'), ('spreek af', 'afspreken'), ('spreekt af', 'afspreken'), ('spreken af', 'afspreken'),
         ('werkten over', 'overwerken'), ('kwamen terug', 'terugkomen'), ('legde uit', 'uitleggen'),
+        ('spotgoedkope', 'spotgoedkoop'), ('peperdure', 'peperduur'), ('voor niks', 'voor niets'),
         ('pannenkoekje', 'pannenkoek'), ('pannenkoekjes', 'pannenkoek'),
         ('sluisje', 'sluis'), ('sluisjes', 'sluis'), ('slaapje', 'slaap'), ('slaapjes', 'slaap'),
         ("webpagina's", 'webpagina'), ('goeiemiddag', 'goedemiddag'),
@@ -248,6 +279,12 @@ async def verify_usage(service):
         check(match and match['lemma'] == head and match['form'] == spelling, spelling, 'inflection')
         entry = await service.entry(match['lemma_id'], form_limit=100)
         check(any(f['form'] == spelling for f in entry['forms']['items']), spelling, 'visible form')
+    dual = (await service.lookup('voor niets'))['best_match']
+    check(dual and dual['lemma'] == 'voor niets', 'voor niets', 'dual reading')
+    both = await service.entry(dual['lemma_id'])
+    check(any('免费' in s['translation_zh'] for s in both['senses']['items'])
+          and any('徒劳' in s['translation_zh'] for s in both['senses']['items']),
+          'voor niets', 'missing meaning')
     for prefix in ('pannenkoekj', 'slaapj', 'spreek a'):
         suggestions = (await service.suggest(prefix))['suggestions']
         check(suggestions and any(s['match_type'] == 'form_prefix' for s in suggestions),
@@ -302,5 +339,8 @@ async def verify_usage(service):
     check(written[0] == 'om de' and 'om de dag' in written and 'om de tien minuten' in written
           and len(set(written)) == len(written) and all(p.startswith('om de') for p in written),
           'om de', 'suggestions')
+    shopping = (await service.suggest('boodschappen d', 10))['suggestions']
+    check(any((s.get('reading') or {}).get('spelling') == 'boodschappen doen'
+              for s in shopping), 'boodschappen doen', 'missing phrase suggestion')
     return {'usage_cases': len(tested), 'linked_forms': len(INFLECTIONS), 'month_routes': 2, 'weekday_routes': 2,
             'alternative_links': len(MULTI), 'shared_form_cases': len(shared) + len(separate), 'usage_phrases': len(COLLOCATIONS)}
