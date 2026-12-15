@@ -4,6 +4,15 @@
 
 服务启用学习版后，词条响应带有 `edition`、`entry_kind`、`project_level` 和 `alternatives`。词性以所展示的全部义项为准。每条义项提供 `source_sense_ids`、`source_ids`、`editorial_addition`、`pos_label_zh` 及校订后的三语内容。校订译文的独立来源 ID 可以为空，新增例句、词形也可能没有原库 ID。语料例句有中文翻译。合并的旧链接解析到代表义项，返回 `requested_sense_id` 与 `sense_id`。旧词头重定向时带有 `requested_lemma_id`。具体规则和回滚步骤见[学习版词库](learner-editions.md)。
 
+### 义项定位与来源
+
+- `GET /lookup` 的 `best_match` 和 `GET /suggest` 的候选中可以有 `reading`。其中 `spelling` 是用户输入的精确拼写，`sense_id` 是对应义项。查 `Roos` 可以定位到人名。查 `belgen` 可以定位到马的含义。字段缺省时从词条开头显示。
+- 经核对的搭配使用 `match_type=phrase`，`form_id` 和 `form` 均为空。`reading.spelling` 是搭配的规范写法。`GET /entries/{lemma_id}` 的 `phrases` 列出可用于定位的搭配及 `sense_id`，词形列表不重复收录。例如查 `om de dag` 时定位到 `om` 的时间间隔用法。多词前缀可以返回同一词头下的多个搭配。
+- `GET /entries/{lemma_id}` 的 `readings` 返回这个词条不同于词头的拼写和对应的义项 ID、序号。`senses.items[].display_lemma` 可以是单独拼写，缺省时回退到词头。`forms.items[].sense_id` 仅用于已核对的词形定位。词形的 `lemma_pos_entry_id` 若与校订后的词性不符则为空。
+- `article` 放在名词义项上。只有同一词性的所有义项都使用相同冠词时才在 `parts_of_speech` 中显示共用值。未确认时为 `null`。同一个词形的多种角色合并在 `display_label_zh` 中。
+- `supplemental=true` 表示补充收录，项目分级为空。附加参考资料的 `source_type` 为 `reference`，`source_id` 为空。按网址去重，非空 `sense_ids` 指明适用义项。分页时合并已获取的来源。
+- `POST /semantic-search` 的 `matched_sense` 带有命中的三语释义和可选的 `display_lemma`。前端按 `sense_id` 高亮对应义项。顶层 `score` 用于排序，`matched_sense.semantic_score` 保留原余弦相似度。译义匹配的额外分值见 `matched_reason.gloss_match`。
+
 ## 普通查词到详情
 
 先请求 `GET /lookup?q=huizen`，命中结果的 `best_match` 返回 `lemma_id=138`、`lemma=huis` 和 `entry_url=/entries/138`。再请求该地址读取词条。纠错建议、输入联想、语义结果和关联词同样带有 `entry_url`；原有字段保留。

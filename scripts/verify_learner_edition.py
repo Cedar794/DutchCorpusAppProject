@@ -22,7 +22,10 @@ from lexicon_search.repositories import SearchRepository
 from lexicon_search.service import SearchService
 
 CHINESE = re.compile(r"[\u3400-\u9fff]")
-DEBRIS = re.compile(r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|this is used to mean|表示.{0,40}这一用法", re.I)
+DEBRIS = re.compile(
+    r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|ditransitief|\bgeen meervoud\b|"
+    r"\b(?:synset|wordnet)\b|this is used to mean|this means to sense|or be in that state|"
+    r"表示.{0,40}这一用法|表示词义|这个动作或状态|或处于该状态", re.I)
 
 
 def require(condition, item):
@@ -47,10 +50,30 @@ def check_entry(entry, word, edition):
     tags = [(p['pos'], p['label_zh']) for p in entry['parts_of_speech']]
     require(list(dict.fromkeys((s['pos'], s['pos_label_zh']) for s in senses)) == tags, lid)
     require(all(label and CHINESE.search(label) for _, label in tags), lid)
+    require(entry['supplemental'] == (lid >= 1_000_000_000), ('supplemental',lid))
+    refs = [s for s in entry['sources'] if s['source_type'] == 'reference']
+    if entry['supplemental']:
+        require(entry['level'] is None and entry['project_level'] is None and refs and
+                all(s['editorial_addition'] for s in senses), ('new lemma',lid))
+    ids = {s['sense_id'] for s in senses}
+    for ref in refs:
+        require(ref['name'] and ref['url'].startswith('https://') and set(ref['sense_ids']) <= ids,
+                ('reference',lid))
+    require(entry['readings'] == [
+        {'sense_id': s['sense_id'], 'sense_no': s['sense_no'], 'spelling': s['display_lemma']}
+        for s in senses if s['display_lemma']], ('readings',lid))
+    for part in entry['parts_of_speech']:
+        articles = {s['article'] for s in senses if s['pos'] == part['pos']}
+        require(part['article'] == (next(iter(articles)) if len(articles) == 1 else None),
+                ('part article',lid))
     seen = set()
     for i, s in enumerate(senses, 1):
         sid = s['sense_id']
         require(s['sense_no'] == i and s['is_primary'] == (i == 1), sid)
+        require(s['article'] is None or (s['pos'] == 'NOUN' and s['article'] in ('de', 'het', 'de / het')),
+                ('article',sid))
+        require(s['display_lemma'] is None or (s['display_lemma'] != word.lemma and
+                not CHINESE.search(s['display_lemma'])), ('reading',sid))
         require(bool(s['source_sense_ids']) != s['editorial_addition'], sid)
         require(s['editorial_addition'] or sid in s['source_sense_ids'], sid)
         zh, en, nl = s['translation_zh'], s['translation_en'], s['definition_nl']
@@ -67,6 +90,11 @@ def check_entry(entry, word, edition):
     for name, key in [('forms','form'),('corpus_examples','ex_nl'),('expressions','expression_nl')]:
         group = entry[name]
         require(len({x[key] for x in group['items']}) == len(group['items']), (lid,name))
+    pos_ids = {p['lemma_pos_entry_id'] for p in entry['parts_of_speech']}
+    require(all(f['lemma_pos_entry_id'] is None or f['lemma_pos_entry_id'] in pos_ids
+                for f in entry['forms']['items']), ('unrelated form POS',lid))
+    require(all(f['display_label_zh'] and f['display_label_zh'] != '其他词形'
+                for f in entry['forms']['items']), ('generic form label', lid))
     for ex in entry['corpus_examples']['items']:
         check_example(ex, (lid,ex['lemma_example_id']))
     for x in entry['expressions']['items']:
@@ -102,6 +130,12 @@ async def validate(db, options):
         totals = dict(await c.fetchrow("""
             select
               (select count(*) from learner.words where edition=$1) headwords,
+              (select count(*) from learner.words where edition=$1 and source_lemma_id is null) supplemental,
+              (select count(*) from learner.readings where edition=$1) readings,
+              (select count(*) from learner.form_senses where edition=$1) form_senses,
+              (select count(*) from learner.phrases where edition=$1) phrases,
+              (select count(*) from learner.articles where edition=$1) articles,
+              (select count(*) from learner.citations where edition=$1) citations,
               (select count(*) from learner.meanings m where edition=$1 and not exists
                 (select 1 from learner.redirects r where r.edition=m.edition and r.lemma_id=m.lemma_id)) meanings,
               (select count(*) from learner.corpus where edition=$1) corpus,
@@ -113,6 +147,10 @@ async def validate(db, options):
     service = SearchService(index, None, repo, log_queries=False, embedding_model=model, index_version=index_id)
     report = Counter(entries=len(words), aliases=len(aliases), forms=len(forms))
     require(len(words) + len(aliases) == totals['headwords'], 'headword coverage')
+    if options.usage:
+        from scripts.learner_usage_cases import verify_usage
+        report.update(await verify_usage(service))
+        print('usage', report['usage_cases'], report['linked_forms'], report['alternative_links'], flush=True)
     references = {}
     for i, word in enumerate(words):
         lid = word.lemma_id
@@ -123,7 +161,30 @@ async def validate(db, options):
             report['unresolved'] += 1
         entry = await service.entry(lid, sense_limit=50, example_limit=20, form_limit=100)
         check_entry(entry, word, edition)
+        report['supplemental'] += int(entry['supplemental'])
+        report['readings'] += len(entry['readings'])
+        ids = {s['sense_id'] for s in entry['senses']['items']}
+        for phrase in entry['phrases']:
+            spelling = phrase['spelling']
+            best = (await service.lookup(spelling))['best_match']
+            require(phrase['sense_id'] in ids and best and best['lemma_id'] == lid
+                    and best['match_type'] == 'phrase' and best['reading'] == phrase
+                    and all(f['form'] != spelling for f in entry['forms']['items']),
+                    ('collocation', spelling, lid))
+            report['phrases'] += 1
+        for form in entry['forms']['items']:
+            sid = form.get('sense_id')
+            if sid is not None:
+                require(sid in ids and repo.readings.get((lid, form['form'])) == sid,
+                        ('wrong inflection', lid, form['form'], sid))
+                best = (await service.lookup(form['form']))['best_match']
+                if best and best['lemma_id'] == lid:
+                    require(best['reading']['sense_id'] == sid, ('inflection lookup', lid, sid))
+                report['form_senses'] += 1
+        report['citations'] += sum(r['source_type'] == 'reference' for r in entry['sources'])
         for s in entry['senses']['items']:
+            report['articles'] += int(bool(s['article']))
+            report['editorial'] += int(s['editorial_addition'])
             references[s['sense_id']] = (lid, s['examples'])
             report['examples'] += s['examples']['total']
             report['meanings'] += 1
@@ -140,6 +201,7 @@ async def validate(db, options):
         if len(entry['senses']['items']) > 10 or i % 100 == 0:
             leaf = await service.entry(lid, sense_offset=1, sense_limit=10)
             require(leaf['parts_of_speech'] == entry['parts_of_speech']
+                    and leaf['readings'] == entry['readings']
                     and leaf['senses']['items'] == entry['senses']['items'][1:11], ('page',lid))
             report['pages_checked'] += 1
         if i and i % 2000 == 0:
@@ -147,7 +209,7 @@ async def validate(db, options):
     for old, current in aliases.items():
         linked = await service.entry(old)
         require(linked['requested_lemma_id'] == old and linked['lemma_id'] == current, ('redirect',old))
-    for k in ('meanings','corpus','expressions'):
+    for k in ('meanings','corpus','expressions','articles','readings','form_senses','phrases','citations','supplemental'):
         require(report[k] == totals[k], (k,report[k],totals[k]))
     if not options.skip_links:
         for j, (sid, target) in enumerate(source_senses):
@@ -197,6 +259,8 @@ async def main():
     parser.add_argument('--candidate', action='store_true')
     parser.add_argument('--skip-vectors', action='store_true')
     parser.add_argument('--skip-links', action='store_true')
+    parser.add_argument('--usage', action='store_true',
+                        help='check Dutch spelling, inflections, known meanings and legacy entry links')
     options = parser.parse_args()
     db = Database(os.environ['DATABASE_URL'], min_size=1, max_size=2)
     await db.connect()

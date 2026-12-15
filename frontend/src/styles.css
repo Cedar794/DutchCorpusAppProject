@@ -343,6 +343,23 @@ svg {
   margin-top: 16px;
   line-height: 1.8;
 }
+.key-forms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 6px;
+  line-height: 1.75;
+}
+.key-forms b,
+.entry-meta b {
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 500;
+  margin-left: 3px;
+  overflow-wrap: anywhere;
+}
 .alternative-words {
   display: flex;
   flex-wrap: wrap;

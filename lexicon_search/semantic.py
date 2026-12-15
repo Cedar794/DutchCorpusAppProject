@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from lexicon_search.meaning_match import gloss_boost
+from lexicon_search.meaning_match import gloss_boost, gloss_key, is_description
 from lexicon_search.models import SemanticCandidate
 from lexicon_search.scoring import semantic_score
 from lexicon_search.query_rewrite import PROMPT_VERSION, RewriteResult
@@ -20,6 +20,7 @@ class SemanticRepository(Protocol):
         embedding: list[float],
         candidate_count: int,
         index_version: str,
+        *, gloss_hashes: tuple[str, ...] = (),
     ) -> list[SemanticCandidate]:
         raise NotImplementedError
 
@@ -38,19 +39,27 @@ class SemanticSearchEngine:
     async def search(self, query: str, limit: int) -> dict:
         rewrite = await self.rewriter.rewrite(query) if self.rewriter else RewriteResult(query,'disabled')
         embedding = await self.embedder.embed_text(rewrite.query)
+        # Consult the original, unrewritten text so an exact translation cannot
+        # disappear during rewriting. Keep the model request count unchanged.
+        index = getattr(self.repository, "gloss_index", {})
+        hashes = index.get(gloss_key(query), ())[:50]
         candidates = await self.repository.match_senses(
             embedding=embedding,
+            **({"gloss_hashes": hashes} if hashes else {}),
             candidate_count=candidate_count_for_limit(limit),
             index_version=self.index_version,
         )
         by_lemma: dict[int, tuple[SemanticCandidate, float, dict[str, float]]] = {}
+        learner = bool(getattr(self.repository, "edition", None))
+        description = learner and is_description(query)
         for candidate in candidates:
             breakdown = semantic_score(
                 vector_similarity=candidate.vector_similarity,
                 frequency=candidate.frequency,
                 level=candidate.level,
+                description=description,
             )
-            boost = gloss_boost(query, candidate) if getattr(self.repository, "edition", None) else 0.0
+            boost = gloss_boost(query, candidate) if learner else 0.0
             score = breakdown.score + boost
             existing = by_lemma.get(candidate.lemma_id)
             if existing is None or score > existing[1]:
@@ -70,6 +79,7 @@ class SemanticSearchEngine:
                     "score": round(score, 6),
                     "matched_sense": {
                         "sense_id": candidate.sense_id,
+                        **({"display_lemma": candidate.reading} if candidate.reading else {}),
                         "definition_nl": public_text(candidate.definition_nl),
                         "translation_zh": public_text(candidate.translation_zh),
                         "translation_en": public_text(candidate.translation_en),
@@ -79,7 +89,7 @@ class SemanticSearchEngine:
                 }
                 for candidate, score, reasons in ordered
             ],
-            "candidate_count": candidate_count_for_limit(limit),
+            "candidate_count": len(candidates),
             "query_rewrite": {"query":rewrite.query, "status":rewrite.status,
                               "model":self.rewriter.model if self.rewriter else None,
                               "prompt_version":PROMPT_VERSION if self.rewriter else None},

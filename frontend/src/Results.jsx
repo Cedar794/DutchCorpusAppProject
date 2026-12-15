@@ -1,4 +1,5 @@
 import { entryHash } from "./useDictionary";
+import { groupWordForms } from "./wordForms";
 export function Icon({ kind = "arrow", ...props }) {
   return (
     <svg
@@ -100,6 +101,42 @@ function SourceLink({ url, children }) {
     <span>{children}</span>
   );
 }
+function Source({ item, senses }) {
+  const numbers = senses
+    .filter((sense) => item.sense_ids?.includes(sense.sense_id) ||
+      (item.source_id != null && sense.source_ids?.includes(item.source_id)))
+    .map((sense) => String(sense.sense_no).padStart(2, "0"));
+  const name = item.source_type === "aigc_derived"
+    ? (/example/.test(item.source_key) ? "项目组编校的 AI 辅助例句" : "项目组编校的 AI 辅助释义")
+    : item.source_key === "manual_vocab_levels_v1" ? "项目词汇分级表" : item.name;
+  return (
+    <p>
+      <SourceLink url={item.url}>{name}</SourceLink>
+      {!!numbers.length && <span> · 义项 {numbers.join("、")}</span>}
+      {item.license && !["internal", "source-specific"].includes(item.license) && (
+        <> · <SourceLink url={item.license_url}>{item.license}</SourceLink></>
+      )}
+      {item.attribution && !item.attribution.includes("/Users/") && <> — {item.attribution}</>}
+    </p>
+  );
+}
+
+function KeyForms({ groups }) {
+  if (!groups.length) return null;
+  return (
+    <div className="key-forms">
+      {groups.map(({ label, forms }) => (
+        <span key={label}>{label} {forms.map((f, i) => (
+          <span key={f.form}>
+            {i > 0 && " / "}
+            <b lang="nl">{f.form}</b>
+            {f.qualifier}
+          </span>
+        ))}</span>
+      ))}
+    </div>
+  );
+}
 function WordLink({ item, api }) {
   const s = item.matched_sense || {};
   return (
@@ -110,7 +147,7 @@ function WordLink({ item, api }) {
     >
       <div className="min-w-0">
         <div className="word-title">
-          <h2 lang="nl">{item.lemma}</h2>
+          <h2 lang="nl">{s.display_lemma || item.lemma}</h2>
           <Level level={item.level} />
         </div>
         {s.translation_zh && (
@@ -144,7 +181,9 @@ function Entry({ api }) {
       ...new Set(
         (d.parts_of_speech || []).map((p) => p.article).filter(Boolean),
       ),
-    ];
+    ],
+    hasReadings = !!d.readings?.length,
+    { highlights, details } = groupWordForms(d.forms?.items, d.lemma);
   return (
     <>
       <div className="result-label">
@@ -159,10 +198,14 @@ function Entry({ api }) {
           </div>
           <div className="entry-meta">
             {pos.length > 0 && <span>词性：{pos.join(" · ")}</span>}
-            {articles.length > 0 && <span>冠词：{articles.join(" / ")}</span>}
+            {articles.length > 0 && pos.length === 1 && !hasReadings && (
+              <span>冠词 <b lang="nl">{articles.join(" / ")}</b></span>
+            )}
+            {d.supplemental && <span>补充词条 · 未分级</span>}
             {d.cefr_level && <span>{d.cefr_level}</span>}
             {d.entry_kind === "unresolved" && <span>含义待核</span>}
           </div>
+          <KeyForms groups={highlights} />
           {!!d.alternatives?.length && (
             <nav className="alternative-words" aria-label="同形词条">
               <span>同一拼写也可查</span>
@@ -186,7 +229,9 @@ function Entry({ api }) {
         )}
         {(d.senses?.items || []).map((s, i) => {
           const zh = translate(s, "zh"),
-            en = translate(s, "en");
+            en = translate(s, "en"),
+            matched = s.sense_id === api.view.matchedId,
+            showArticle = s.article && (!articles.length || pos.length > 1 || hasReadings);
           return (
             <section
               className={s.sense_id === api.view.matchedId ? "sense is-matched" : "sense"}
@@ -197,12 +242,15 @@ function Entry({ api }) {
                 {String(i + 1).padStart(2, "0")}
               </span>
               <div className="min-w-0">
-                {s.sense_id === api.view.matchedId ? (
+                {(matched || pos.length > 1 || showArticle || s.display_lemma) && (
                   <span className="sense-pos">
-                    匹配义项{s.pos_label_zh ? " · " + s.pos_label_zh : ""}
+                    {[matched && "匹配义项", s.pos_label_zh].filter(Boolean).join(" · ")}
+                    {(showArticle || s.display_lemma) && (
+                      <> · <span lang="nl">
+                        {showArticle ? s.article + " " : ""}{s.display_lemma || d.lemma}
+                      </span></>
+                    )}
                   </span>
-                ) : s.pos_label_zh && pos.length > 1 && (
-                  <span className="sense-pos">{s.pos_label_zh}</span>
                 )}
                 {zh && (
                   <Label as="h3" label="中文释义" lang="zh-CN">
@@ -240,11 +288,11 @@ function Entry({ api }) {
             更多释义
           </More>
         )}
-        {!!d.forms?.items?.length && (
-          <Extra title="词形">
+        {(details.length > 0 || d.forms?.has_more) && (
+          <Extra title={highlights.length ? "其余词形" : "词形"}>
             <div className="form-list">
-              {d.forms.items.map((f, i) => (
-                <span className="form-token" key={i}>
+              {details.map((f) => (
+                <span className="form-token" key={f.form}>
                   <span lang="nl">{f.form}</span>
                   {f.display_label_zh && <small>{f.display_label_zh}</small>}
                 </span>
@@ -313,18 +361,7 @@ function Entry({ api }) {
                 <p>释义、译文和例句由 AI 辅助校订，部分内容经改写、合并或补充。以下列出所依据的资料及许可。</p>
               )}
               {d.sources.map((s, i) => (
-                <p key={i}>
-                  <SourceLink url={s.url}>{s.name}</SourceLink>
-                  {s.license && (
-                    <>
-                      {" "}
-                      · <SourceLink url={s.license_url}>{s.license}</SourceLink>
-                    </>
-                  )}
-                  {s.attribution && !s.attribution.includes("/Users/") && (
-                    <> — {s.attribution}</>
-                  )}
-                </p>
+                <Source item={s} senses={d.senses?.items || []} key={i} />
               ))}
             </div>
           </Extra>

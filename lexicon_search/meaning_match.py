@@ -1,6 +1,7 @@
-"""Use explicit glosses to disambiguate nearby senses after vector retrieval."""
+"""Combine literal translations with nearby meanings, independently of the headword."""
 from __future__ import annotations
 
+from collections import defaultdict
 import re
 
 from lexicon_search.models import SemanticCandidate
@@ -12,36 +13,97 @@ _ZH = re.compile(r"[\u3400-\u9fff]{2,}")
 _QUALIFIER = re.compile(r"[（(][^()（）]*[)）]")
 _SEPARATOR = re.compile("[;；]")
 _EDGE = " \t\n.。!?？！“”\""
+_LANGUAGE_LABEL = re.compile(r"[（(](?:英语|英文|法语|德语|西班牙语)(?:引词|词|介词|称谓)?[）)]")
+_HAN_CHAR = re.compile(r"[\u3400-\u9fff]")
+_CATEGORY_END = re.compile(r"的(?:工具|动物|人|东西|地方|器具|动词|名词|形容词)$")
+_WORD = re.compile(r"[^\W\d_\u3400-\u9fff]+")
+_GENERIC = frozenset("about animal being could iemand iets mensen person small something "
+                     "their there these thing which whose wordt worden where".split())
+
+
+def gloss_key(value: str) -> str:
+    return normalize_query(value).strip(_EDGE)
+
+
+def is_description(query: str) -> bool:
+    """Distinguish a definition from a short term or translation."""
+    key = gloss_key(query)
+    return (len(_WORD.findall(key)) >= 4 or len(_HAN_CHAR.findall(key)) >= 9
+            or bool(_CATEGORY_END.search(key)))
+
+
+def _definition_overlap(query: str, candidate: SemanticCandidate) -> bool:
+    """Look for a contiguous phrase with a content word, within a single gloss."""
+    tokens = _WORD.findall(query)
+    triples = {
+        tuple(tokens[i:i + 3]) for i in range(len(tokens) - 2)
+        if any(len(word) >= 5 and word not in _GENERIC for word in tokens[i:i + 3])
+    }
+    if not triples:
+        return False
+    for text in (candidate.definition_nl, candidate.translation_en):
+        for part in _SEPARATOR.split(text.casefold()):
+            words = _WORD.findall(part)
+            if any(tuple(words[i:i + 3]) in triples for i in range(len(words) - 2)):
+                return True
+    return False
+
+
+def _equivalents(zh: str, en: str):
+    for text in (zh, en):
+        for part in _SEPARATOR.split(normalize_query(text)):
+            literal = part.strip(_EDGE)
+            if literal:
+                yield literal, _QUALIFIER.sub("", literal).strip(_EDGE)
+
+
+def build_gloss_index(rows) -> dict[str, tuple[str, ...]]:
+    """A release-pinned inverse index of literal translations to vector hashes.
+
+    A low-frequency equivalent need not be in the initial ANN shortlist.
+    Index only the already published, embeddable senses. Values are ordered
+    deterministically by editorial rank, then sense ID at load time.
+    """
+    groups = defaultdict(dict)
+    for row in rows:
+        for literal, plain in _equivalents(row["zh"], row["en"]):
+            groups[literal][row["text_hash"]] = None
+            if plain and literal != plain:
+                groups[plain][row["text_hash"]] = None
+    return {key: tuple(values) for key, values in groups.items()}
 
 
 def gloss_boost(query: str, candidate: SemanticCandidate) -> float:
-    """Only boost literal evidence, never the lemma shared by its homonyms.
+    """Prefer the explicit equivalent, then the unqualified, everyday sense.
 
-    Keep the true cosine score intact. Exact equivalents outweigh the frequency
-    bonus. Short fragments can only break close ties; avoid those for negations
-    and require word boundaries in alphabetic text.
+    A foreign citation like an English word in a book title is still available
+    via lookup, but should not outrank its Dutch translation. Match fragments
+    conservatively and preserve the true cosine score in the response.
     """
-    query = normalize_query(query).strip(_EDGE)
+    query = gloss_key(query)
     if not query:
         return 0.0
+    if (_LANGUAGE_LABEL.search(candidate.translation_zh)
+            and (query == gloss_key(candidate.lemma)
+                 or candidate.definition_nl.casefold().startswith("engels woord voor "))):
+        return 0.0
+    primary = candidate.sense_order == 1
+    best = 0.20 if query == gloss_key(candidate.definition_nl) else 0.0
     explicit_only = _NEGATION.search(query)
-    best = 0.0
-    if query == normalize_query(candidate.definition_nl).strip(_EDGE):
-        best = 0.14
-    for text in (candidate.translation_zh, candidate.translation_en):
-        for part in _SEPARATOR.split(normalize_query(text)):
-            term = part.strip(_EDGE)
-            if query == term:
-                return 0.16
-            if explicit_only:
-                continue
-            term = _QUALIFIER.sub("", term).strip(_EDGE)
-            if not term or term not in query:
-                continue
-            if query == term:
-                best = max(best, 0.10)
-            elif _ZH.fullmatch(term):
-                best = max(best, 0.065 if query.endswith(term) else 0.05)
-            elif len(term) >= 4 and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", query):
-                best = max(best, 0.05)
+    description = is_description(query)
+    # A common word inside a description is usually a clue, not the answer.
+    scale = 0.1 if description else 1.0
+    if description and not explicit_only and _definition_overlap(query, candidate):
+        best = max(best, 0.07)
+    for literal, term in _equivalents(candidate.translation_zh, candidate.translation_en):
+        if query == literal:
+            return 0.39 if primary else 0.31
+        if not term or term not in query or explicit_only:
+            continue
+        if query == term:
+            best = max(best, 0.21 if primary else 0.11)
+        elif _ZH.fullmatch(term):
+            best = max(best, scale * (0.065 if query.endswith(term) else 0.05))
+        elif len(term) >= 4 and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", query):
+            best = max(best, scale * 0.05)
     return best

@@ -6,6 +6,7 @@ from typing import Any
 from lexicon_search.db import Database, vector_literal
 from lexicon_search.entry_details import EntryReader
 from lexicon_search.learner import LearnerReader
+from lexicon_search.meaning_match import build_gloss_index
 from lexicon_search.normalization import normalize_query
 from lexicon_search.models import (
     FormSummary,
@@ -23,6 +24,9 @@ class SearchRepository:
         self.database = database
         self.edition = None
         self.words: dict[int, LemmaSummary] = {}
+        self.gloss_index: dict[str, tuple[str, ...]] = {}
+        self.readings: dict[tuple[int, str], int] = {}
+        self.phrases: dict[int, dict[str, int]] = {}
         self.reader = EntryReader(database)
 
     async def load_entry(self, lemma_id: int, **pagination) -> dict | None:
@@ -118,9 +122,9 @@ class SearchRepository:
         rows = await connection.fetch("""
             select w.lemma_id,w.spelling,w.kind,l.lemma_norm,l.level,a.target_id,
                    coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
-            from learner.words w join public.lemmas l on l.id=w.lemma_id
+            from learner.words w left join public.lemmas l on l.id=w.source_lemma_id
             left join learner.redirects a using(edition,lemma_id)
-            where w.edition=$1 and l.review_status='accepted'
+            where w.edition=$1 and (w.source_lemma_id is null or l.review_status='accepted')
         """, edition)
         words = {
             r["lemma_id"]: LemmaSummary(
@@ -146,9 +150,52 @@ class SearchRepository:
         for r in rows:
             # Keep older underscored spellings and links searchable.
             word = words.get(r["target_id"] or r["lemma_id"])
-            if word and r["lemma_norm"] != word.lemma_norm:
+            if word and r["lemma_norm"] and r["lemma_norm"] != word.lemma_norm:
                 forms.append(FormSummary(None, word.lemma, r["lemma_norm"], word, True,
                                          word.frequency, recommend=False))
+        # Preserve the word ID for deep links. The exact, case-sensitive
+        # spelling selects a reading only when the user supplied that spelling.
+        readings = {}
+        known = {(f.lemma.lemma_id, f.form_norm) for f in forms if f.recommend}
+        for r in await connection.fetch("""
+            select m.lemma_id,r.spelling,m.sense_id
+            from learner.readings r join learner.meanings m using (edition,sense_id)
+            where m.edition=$1 order by m.ordinal
+        """, edition):
+            word = words.get(r["lemma_id"])
+            if not word or not word.recommend or word.lemma == r["spelling"]:
+                continue
+            readings.setdefault((word.lemma_id, r["spelling"]), r["sense_id"])
+            key = normalize_query(r["spelling"])
+            if key != word.lemma_norm and (word.lemma_id, key) not in known:
+                forms.append(FormSummary(None, r["spelling"], key, word, False, 0))
+                known.add((word.lemma_id, key))
+        # Case-aware inflection links are explicit. Inferring them from a
+        # suffix would mix e.g. Schotten (people) and schotten (partitions).
+        for r in await connection.fetch("""
+            select lemma_id, spelling, sense_id from learner.form_senses where edition=$1
+        """, edition):
+            readings[r["lemma_id"], r["spelling"]] = r["sense_id"]
+        self.readings = readings
+        phrases: dict[int, dict[str, int]] = {}
+        for r in await connection.fetch("""
+            select m.lemma_id,p.phrase,p.sense_id
+            from learner.phrases p join learner.meanings m using (edition,sense_id)
+            where p.edition=$1 and m.text_hash is not null order by m.ordinal,p.phrase
+        """, edition):
+            word = words.get(r["lemma_id"])
+            if word and word.recommend:
+                phrase = r["phrase"]
+                phrases.setdefault(word.lemma_id, {})[phrase] = r["sense_id"]
+                forms.append(FormSummary(None, phrase, normalize_query(phrase), word, False, 0,
+                                         is_phrase=True))
+        self.phrases = phrases
+        self.gloss_index = build_gloss_index(await connection.fetch("""
+            select m.zh,m.en,m.text_hash
+            from learner.meanings m join learner.words w using (edition,lemma_id)
+            where m.edition=$1 and m.text_hash is not null and w.kind<>'unresolved'
+            order by m.ordinal,m.sense_id
+        """, edition))
         self.words = words
         self.edition = edition
         self.reader = LearnerReader(self.database, edition)
@@ -159,6 +206,7 @@ class SearchRepository:
         embedding: list[float],
         candidate_count: int,
         index_version: str,
+        *, gloss_hashes: tuple[str, ...] = (),
     ) -> list[SemanticCandidate]:
         literal = vector_literal(embedding)
         async with self.database.acquire() as connection:
@@ -174,20 +222,31 @@ class SearchRepository:
                       where v.embedding_model=(select embedding_model from learner.editions
                         where edition=$4 and index_version=$3)
                       order by v.embedding <=> $1::extensions.vector(1024) limit $5
+                    ), combined as (
+                      select * from nearest
+                      union all
+                      select v.text_hash, v.embedding <=> $1::extensions.vector(1024) distance
+                      from learner.vectors v
+                      where v.embedding_model=(select embedding_model from learner.editions
+                        where edition=$4 and index_version=$3)
+                        and v.text_hash=any($6::text[])
+                        and not exists(select 1 from nearest n where n.text_hash=v.text_hash)
                     )
-                    select m.sense_id,m.lemma_id,w.spelling lemma,
+                    select m.sense_id,m.lemma_id,m.ordinal,w.spelling lemma,r.spelling reading,
                            case when w.kind='word' then l.level end level,
                            m.definition_nl,m.zh translation_zh,m.en translation_en,
                            1.0-n.distance similarity,coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
-                    from nearest n join learner.meanings m on m.text_hash=n.text_hash and m.edition=$4
+                    from combined n join learner.meanings m on m.text_hash=n.text_hash and m.edition=$4
                     join learner.words w using (edition,lemma_id)
-                    join public.lemmas l on l.id=w.lemma_id
+                    left join learner.readings r on r.edition=m.edition and r.sense_id=m.sense_id
+                    left join public.lemmas l on l.id=w.source_lemma_id
                     left join public.senses s on s.id=m.sense_id
-                    where l.review_status='accepted' and w.kind<>'unresolved'
+                    where (w.source_lemma_id is null or l.review_status='accepted') and w.kind<>'unresolved'
                       and (m.sense_id>=1000000000 or (s.review_status<>'rejected'
                         and s.merged_into_sense_id is null))
-                    order by n.distance,m.ordinal,m.sense_id limit $2
-                    """, literal, candidate_count, index_version, self.edition, search_width)
+                    order by (n.text_hash=any($6::text[])) desc,n.distance,m.ordinal,m.sense_id
+                    limit $2::integer+cardinality($6::text[])
+                    """, literal, candidate_count, index_version, self.edition, search_width, gloss_hashes)
             else:
                 rows = await connection.fetch("""
                 select *
@@ -203,6 +262,8 @@ class SearchRepository:
                 translation_zh=row["translation_zh"] or "",
                 translation_en=row["translation_en"] or "",
                 vector_similarity=float(row["similarity"]),
+                sense_order=row["ordinal"] if self.edition else None,
+                reading=row["reading"] if self.edition else None,
                 frequency=int(row["frequency"] or 0),
             )
             for row in rows
@@ -226,11 +287,13 @@ class SearchRepository:
                         from learner.form_additions where edition=$3 and lower(spelling) % $1
                     )
                     select * from (
-                        select distinct on (h.lemma_id) h.*,w.spelling lemma,l.lemma_norm,l.level,
+                        select distinct on (h.lemma_id) h.*,w.spelling lemma,lower(w.spelling) lemma_norm,
+                            case when w.kind='word' then l.level end level,
                             coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
                         from hits h join learner.words w using(lemma_id)
-                        join public.lemmas l on l.id=w.lemma_id
-                        where w.edition=$3 and w.kind<>'unresolved' and l.review_status='accepted'
+                        left join public.lemmas l on l.id=w.source_lemma_id
+                        where w.edition=$3 and w.kind<>'unresolved'
+                          and (w.source_lemma_id is null or l.review_status='accepted')
                           and not exists (select 1 from learner.redirects a
                             where a.edition=$3 and a.lemma_id=w.lemma_id)
                         order by h.lemma_id,h.text_similarity desc,h.is_canonical desc,h.form_id

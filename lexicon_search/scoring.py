@@ -75,10 +75,12 @@ def dictionary_score(
     return ScoreBreakdown(score=sum(reasons.values()), reasons=reasons)
 
 
-def semantic_score(*, vector_similarity: float, frequency: int, level: int | None) -> ScoreBreakdown:
+def semantic_score(*, vector_similarity: float, frequency: int, level: int | None,
+                   description: bool = False) -> ScoreBreakdown:
+    scale = 0.1 if description else 1.0
     reasons = {
         "semantic_score": max(0.0, min(vector_similarity, 1.0)),
-        "frequency_boost": _frequency_boost(frequency, 0.08),
-        "level_boost": _level_boost(level, 0.03),
+        "frequency_boost": _frequency_boost(frequency, 0.08 * scale),
+        "level_boost": _level_boost(level, 0.03 * scale),
     }
     return ScoreBreakdown(score=sum(reasons.values()), reasons=reasons)

@@ -33,7 +33,10 @@ class DictionaryIndex:
             if form.lemma.recommend and form.recommend:
                 accent_entries[accent_key(form.form_norm)].append(candidate)
                 accent_entries[punctuation_key(form.form_norm)].append(candidate)
-                for prefix in _prefixes(form.form_norm):
+                prefixes = _prefixes(form.form_norm)
+                if form.is_phrase and "’" in form.form_norm:
+                    prefixes.extend(p for p in _prefixes(form.form_norm.replace("’", "'")) if "'" in p)
+                for prefix in prefixes:
                     prefix_entries[prefix].append(candidate)
 
         for lemma in lemmas:
@@ -71,7 +74,8 @@ class DictionaryIndex:
     def suggest(self, query: str, limit: int = 10) -> list[LookupCandidate]:
         normalized = normalize_query(query)
         candidates = self.prefix_entries.get(normalized, [])
-        return _dedupe_candidates(candidates, normalized, query.strip())[:limit]
+        return _dedupe_candidates(candidates, normalized, query.strip(),
+                                  distinct_phrases=" " in normalized)[:limit]
 
     def alternatives(self, lemma_id: int, spelling: str) -> list[dict]:
         """Expose other exact readings of this spelling, never unverified corpus guesses."""
@@ -84,7 +88,8 @@ class DictionaryIndex:
 
 
 def _prefixes(value: str) -> list[str]:
-    return [value[:index] for index in range(1, min(len(value), 20) + 1)]
+    maximum = 128 if " " in value else 20
+    return [value[:index] for index in range(1, min(len(value), maximum) + 1)]
 
 
 def _candidate_from_form(form: FormSummary, query: str, match_type: str) -> LookupCandidate:
@@ -99,7 +104,7 @@ def _candidate_from_form(form: FormSummary, query: str, match_type: str) -> Look
         lemma=form.lemma,
         form_id=form.form_id,
         form=form.form,
-        match_type=match_type,
+        match_type="phrase" if form.is_phrase else match_type,
         score=breakdown.score,
         confidence=min(breakdown.score, 1.0),
     )
@@ -123,16 +128,19 @@ def _candidate_from_lemma(lemma: LemmaSummary, match_type: str) -> LookupCandida
     )
 
 
-def _dedupe_candidates(candidates: list[LookupCandidate], query: str, written: str = "") -> list[LookupCandidate]:
+def _dedupe_candidates(candidates: list[LookupCandidate], query: str, written: str = "",
+                       *, distinct_phrases: bool = False) -> list[LookupCandidate]:
     # A frequent inflection of another word must not hide an exact headword.
     def priority(item):
         return (item.lemma.lemma_norm != query, item.lemma.lemma != written,
                 item.match_type != "lemma_exact" if item.lemma.lemma_norm == query else False,
-                -item.score, item.lemma.lemma)
+                item.form != written, -item.score, item.lemma.lemma)
 
-    best: dict[int, LookupCandidate] = {}
+    best: dict[tuple[int, str | None], LookupCandidate] = {}
     for candidate in candidates:
-        existing = best.get(candidate.lemma.lemma_id)
+        phrase = candidate.form if distinct_phrases and candidate.match_type == "phrase" else None
+        key = candidate.lemma.lemma_id, phrase
+        existing = best.get(key)
         if existing is None or priority(candidate) < priority(existing):
-            best[candidate.lemma.lemma_id] = candidate
+            best[key] = candidate
     return sorted(best.values(), key=priority)

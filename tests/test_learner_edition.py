@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from lexicon_search.dictionary import DictionaryIndex
-from lexicon_search.learner import example_items, part_of_speech
+from lexicon_search.learner import example_items, part_of_speech, parts_for_meanings
 from lexicon_search.models import FormSummary, LemmaSummary
 from scripts import build_learner_vectors as vectors
 from scripts.compile_learner_edition import (
@@ -16,6 +16,34 @@ from scripts.compile_learner_edition import (
 
 
 class IndexTests(unittest.TestCase):
+    def test_phrase_suggestions_share_a_lemma_but_not_their_spelling(self):
+        from types import SimpleNamespace
+        from lexicon_search.service import SearchService
+        word = LemmaSummary(41, 'om', 'om', 1, 300)
+        phrases = {'om de': 4, 'om de dag': 4, 'om de tien minuten': 4, 'om te': 3}
+        index = DictionaryIndex.from_rows([word], [
+            FormSummary(None, p, p, word, False, 0, is_phrase=True) for p in phrases
+        ])
+        self.assertEqual(len(index.suggest('om')), 1)
+        repo = SimpleNamespace(phrases={41: phrases})
+        service = SearchService(index, None, repo, log_queries=False, embedding_model='', index_version='')
+        import asyncio
+        result = asyncio.run(service.suggest('om de'))
+        items = result['suggestions']
+        self.assertEqual(items[0]['reading'], {'spelling':'om de','sense_id':4})
+        self.assertEqual({x['reading']['spelling'] for x in items}, set(phrases) - {'om te'})
+        self.assertTrue(all(x['match_type']=='phrase' and x['form'] is None for x in items))
+        self.assertEqual(asyncio.run(service.lookup('OM DE DAG'))['best_match']['reading']['sense_id'], 4)
+
+    def test_apostrophes_in_collocations_are_interchangeable(self):
+        word = LemmaSummary(1, 'vieren', 'vieren', 1, 300)
+        index = DictionaryIndex.from_rows([word], [
+            FormSummary(None, 'met z’n vieren', 'met z’n vieren', word, False, 0, is_phrase=True)
+        ])
+        for query in ('met z’n vieren', "met z'n vieren"):
+            self.assertEqual(index.lookup(query)[0].form, 'met z’n vieren')
+            self.assertEqual(index.suggest(query[:8])[0].form, 'met z’n vieren')
+
     def test_exact_spelling_and_unambiguous_alternatives(self):
         ed = LemmaSummary(1, 'Ed', 'ed', None, 100)
         abbreviation = LemmaSummary(2, 'ED', 'ed', None, 25)
@@ -43,6 +71,30 @@ class IndexTests(unittest.TestCase):
         self.assertFalse(index.lookup('á.'))
         self.assertFalse(index.lookup('lerlánd'))
 
+    def test_case_distinct_plural_forms_keep_the_requested_spelling(self):
+        word = LemmaSummary(10, 'Belg', 'belg', None, 0)
+        index = DictionaryIndex.from_rows([word], [
+            FormSummary(None, spelling, 'belgen', word, False, 0)
+            for spelling in ['Belgen', 'belgen']
+        ])
+        for spelling in ['Belgen','belgen']:
+            self.assertEqual(index.lookup(spelling)[0].form, spelling)
+            self.assertEqual(index.suggest(spelling)[0].form, spelling)
+
+    def test_article_is_global_only_if_every_noun_agrees(self):
+        row = dict(pos='NOUN',pid=None,app_pos='noun',label_en='noun',label_zh='名词',
+                   label_nl='zelfstandig naamwoord',gender=None,article='de',needs_review=True)
+        adj = dict(row,pos='ADJ',article=None)
+        for articles, expected in [
+            (['de','de'],'de'), (['het','het'],'het'), (['de','het'],None),
+            (['de',None,'de'], None), (['de / het','de / het'],'de / het')
+        ]:
+            rows = [dict(row,article=a) for a in articles]
+            parts = parts_for_meanings([rows[0], adj, *rows[1:]])
+            self.assertEqual(list(parts), ['NOUN','ADJ'])
+            self.assertEqual(parts['NOUN']['article'], expected)
+            self.assertIsNone(parts['ADJ']['article'])
+
     def test_public_labels_and_usage(self):
         row = dict(pos='PRON-ADV',pid=None,app_pos='pronoun',label_en='pronoun',label_zh='代词',
                    label_nl='PRON-ADV',gender=None,article=None,needs_review=True)
@@ -54,6 +106,12 @@ class IndexTests(unittest.TestCase):
                          ('iets overhandigen','双宾语动词。'))
         self.assertEqual(definition('inergatief lopen','VERB','主动用法'),('lopen','主动用法。'))
         self.assertEqual(word_class('paul',[dict(pos='PROPN',zh='男子名')],[],None),('Paul','proper'))
+
+    def test_prefer_canonical_form_attested_for_revised_pos(self):
+        noun = dict(id=1, ft='canonical', form='men', freq=10, pos='NOUN')
+        pronoun = dict(noun, id=2, freq=1, pos='PRONOM-INDEF')
+        forms = list(choose_forms([noun, pronoun], 'men', {'PRON'}, 'word'))
+        self.assertEqual(forms, [(2, 'men', True)])
 
     def test_unreliable_forms_are_never_public(self):
         raw = [
@@ -125,6 +183,77 @@ class CompilationTests(unittest.TestCase):
             self.compile()
         self.assertFalse((self.base/'release-1'/'edition.sql.gz').exists())
 
+    def test_verified_supplement_uses_its_own_spelling_and_article(self):
+        (self.base/'supplements.tsv').write_text(
+            '1001000001|Belg|word|ANW|https://anw.ivdnt.org/article/Belg\n')
+        with (self.base/'additions.tsv').open('a') as f:
+            f.write('1000100141|1001000001|1|比利时挽马|Belgian draft horse|trekpaard|'
+                    'Een belg trok de kar.|一匹比利时挽马拉着车。|NOUN|\n')
+        (self.base/'readings.tsv').write_text('1000100141|belg\n')
+        (self.base/'articles.tsv').write_text('1000100141|de\n')
+        (self.base/'references.tsv').write_text(
+            '1001000001|Taaladvies|https://taaladvies.net/dier-plant-en-fruitnamen-hoofdletters/|1000100141\n')
+        self.compile()
+        out = self.base/'release-1'
+        with gzip.open(out/'edition.sql.gz','rt') as f:
+            sql = f.read()
+        self.assertIn('release-1,1001000001,Belg,word',sql)
+        self.assertIn('release-1,1000100141,de',sql)
+        self.assertIn('release-1,1000100141,belg',sql)
+        self.assertIn('hoofdletters/,{1000100141}',sql)
+        self.assertIn('belg\n比利时挽马\n',list(read_gz(out/'inputs.jsonl.gz'))[-1][1])
+
+    def test_inflection_links_require_a_visible_spelling_and_a_local_sense(self):
+        (self.base/'form-additions.tsv').write_text('1|ben|现在时\n')
+        links = self.base/'form-senses.tsv'
+        links.write_text('1|ben|1\n')
+        self.compile()
+        with gzip.open(self.base/'release-1'/'edition.sql.gz','rt') as f:
+            self.assertIn('release-1,1,ben,1', f.read())
+        for line in ('1|ben|4', '1|ben|2', '1|ben|3', '1|was|1',
+                     '1|ben|1\n1|ben|1000000001', '1|Ben|1'):
+            links.write_text(line+'\n')
+            with self.assertRaisesRegex(ValueError, 'inflection'):
+                self.compile()
+
+    def test_reject_non_noun_article_and_bad_citation_scope(self):
+        (self.base/'articles.tsv').write_text('1|het\n')
+        with self.assertRaisesRegex(ValueError,'non-noun'):
+            self.compile()
+        (self.base/'articles.tsv').unlink()
+        for bad in ('1|Reference|https://example.com/entry|4\n',
+                    '1|Reference|https://example.com/entry|1,1\n',
+                    '1|Reference|javascript:void(0)\n'):
+            (self.base/'references.tsv').write_text(bad)
+            with self.assertRaisesRegex(ValueError,'citation scope|reference'):
+                self.compile()
+
+    def test_collocation_links_are_unique_and_point_at_published_meanings(self):
+        path = self.base/'phrases.tsv'
+        path.write_text('aanwezig zijn|1\n')
+        self.compile()
+        with gzip.open(self.base/'release-1'/'edition.sql.gz', 'rt') as f:
+            sql = f.read()
+        self.assertIn('copy learner.phrases from stdin with (format csv);\nrelease-1,aanwezig zijn,1\n', sql)
+        for bad in ('zijn|1', 'aanwezig zijn|2', 'aanwezig zijn|3', 'aanwezig zijn|4',
+                    'aanwezig zijn|5', 'aanwezig  zijn|1', 'aanwezig zijn|1\nAanwezig zijn|1',
+                    "met z’n vieren|1\nmet z'n vieren|1", '荷兰语 zijn|1'):
+            path.write_text(bad+'\n')
+            with self.subTest(row=bad), self.assertRaisesRegex(ValueError, 'collocation'):
+                self.compile()
+
+    def test_invalid_supplements_and_hidden_readings_are_rejected(self):
+        (self.base/'readings.tsv').write_text('3|zijn\n')
+        with self.assertRaisesRegex(ValueError,'reading'):
+            self.compile()
+        (self.base/'readings.tsv').unlink()
+        for row in ('4|egel|word|Bron|https://example.org/egel',
+                    '1000100000|egel|word||https://example.org/egel',
+                    '1000100000|egel|word|Bron|https://example.org/egel'):
+            (self.base/'supplements.tsv').write_text(row+'\n')
+            with self.assertRaisesRegex(ValueError,'[Ss]upplemental|reference'):
+                self.compile()
+
     def test_cross_lemma_merge_and_redirect_cycle_rejected(self):
         original = self.out.read_text()
         self.out.write_text(original.replace('1,2|','1,2,4|'))
@@ -137,7 +266,7 @@ class CompilationTests(unittest.TestCase):
 
     def test_untranslated_repetitions_and_source_artifacts_rejected(self):
         original = self.out.read_text()
-        for bad in ('存在iets','bestaan','所指[1]'):
+        for bad in ('存在iets','bestaan','所指[1]','表示词义这个动作或状态'):
             with self.subTest(bad):
                 self.out.write_text(original.replace('存在',bad,1))
                 with self.assertRaisesRegex(ValueError,'QA issues'):
@@ -206,3 +335,57 @@ class MeaningMatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gloss_boost(query, s), 0.0)
         self.assertGreater(gloss_boost('BANK', s), gloss_boost('a bank', s))
         self.assertGreater(gloss_boost('a bank', s), 0)
+
+    async def test_descriptions_prioritize_specific_meanings_over_common_clue_words(self):
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace
+        from lexicon_search.meaning_match import is_description, gloss_boost
+        from lexicon_search.models import SemanticCandidate
+        from lexicon_search.semantic import SemanticSearchEngine
+        for query in ('过筛的工具', 'a small animal covered in spines', 'een dier met stekels'):
+            self.assertTrue(is_description(query))
+        for query in ('利息', 'a wooden bench', '客厅里的沙发'):
+            self.assertFalse(is_description(query))
+        hits = [
+            SemanticCandidate(1, 1, 'dier', 1, 'levend wezen', '动物', 'animal', .49, 999999),
+            SemanticCandidate(2, 2, 'egel', None, 'zoogdier met stekels', '刺猬', 'hedgehog', .54, 0),
+        ]
+        repo = SimpleNamespace(edition='nl-test', match_senses=AsyncMock(return_value=hits))
+        embedder = SimpleNamespace(embed_text=AsyncMock(return_value=[.2]*1024))
+        engine = SemanticSearchEngine(embedder, repo, 'learner-v1')
+        for query in ('a small animal covered in spines', '遇到危险就缩成一团的小动物'):
+            results = (await engine.search(query,2))['results']
+            self.assertEqual(results[0]['lemma'], 'egel')
+            self.assertAlmostEqual(results[1]['score'],sum(results[1]['matched_reason'].values()), places=5)
+        self.assertEqual((await engine.search('动物',1))['results'][0]['lemma'], 'dier')
+        loan = SemanticCandidate(3, 3, 'rente', None, 'geld dat je betaalt voor een lening',
+                                 '利息', 'interest', .5, 0)
+        self.assertGreater(gloss_boost('bedrag dat je betaalt voor geleend geld', loan), .05)
+        self.assertEqual(gloss_boost('geen geld dat je betaalt voor een lening', loan), 0)
+        self.assertEqual(gloss_boost('a person who does something', loan), 0)
+
+    async def test_exact_equivalent_survives_rewrite_and_absent_approximate_result(self):
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace
+        from lexicon_search.meaning_match import build_gloss_index
+        from lexicon_search.models import SemanticCandidate
+        from lexicon_search.query_rewrite import RewriteResult
+        from lexicon_search.semantic import SemanticSearchEngine
+        hits = [
+            SemanticCandidate(70, 8, 'queen', None, 'Engels woord voor koningin',
+                              '（英语）女王', 'queen', .73, 1900, 1),
+            SemanticCandidate(71, 9, 'koningin', 1, 'vrouwelijke vorst',
+                              '女王', 'queen; female monarch', .55, 10000, 1),
+        ]
+        rows = [dict(zh=h.translation_zh,en=h.translation_en,text_hash=str(h.sense_id)) for h in hits]
+        index = build_gloss_index(rows + [rows[-1]])
+        self.assertEqual(index['queen'],('70','71'))
+        self.assertEqual(index['女王'],('70','71'))
+        repo = SimpleNamespace(edition='test',gloss_index=index,match_senses=AsyncMock(return_value=hits))
+        embedder = SimpleNamespace(embed_text=AsyncMock(return_value=[.2]*1024))
+        rewriter = SimpleNamespace(model='test',rewrite=AsyncMock(return_value=RewriteResult('monarch','ok')))
+        result = await SemanticSearchEngine(embedder,repo,'learner-v1',rewriter=rewriter).search('Queen!',1)
+        self.assertEqual(repo.match_senses.await_args.kwargs['gloss_hashes'],('70','71'))
+        self.assertEqual(result['results'][0]['lemma'],'koningin')
+        self.assertEqual(result['results'][0]['matched_sense']['semantic_score'],.55)
+        embedder.embed_text.assert_awaited_once_with('monarch')

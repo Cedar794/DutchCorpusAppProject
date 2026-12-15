@@ -23,6 +23,7 @@ class FormSummary:
     is_canonical: bool
     frequency: int
     recommend: bool = True
+    is_phrase: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class SemanticCandidate:
     translation_en: str
     vector_similarity: float
     frequency: int
+    sense_order: int | None = None
+    reading: str | None = None
     best_sense_id: int = field(init=False)
 
     def __post_init__(self) -> None:

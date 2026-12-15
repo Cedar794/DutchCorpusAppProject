@@ -35,17 +35,34 @@ class SearchService:
         result = await self.repository.load_entry(lemma_id, **pagination)
         if result and result.get("edition"):
             result["alternatives"] = self.dictionary.alternatives(result["lemma_id"], result["lemma"])
+            result["phrases"] = [
+                {"spelling": phrase, "sense_id": sid}
+                for phrase, sid in getattr(self.repository, "phrases", {}).get(result["lemma_id"], {}).items()
+            ]
         return result
 
     async def sense_examples(self, sense_id: int, **pagination) -> dict | None:
         return await self.repository.load_sense_examples(sense_id, **pagination)
+
+    def _match(self, candidate, query):
+        item = candidate.to_public_dict()
+        phrase = item.get("form")
+        sid = getattr(self.repository, "phrases", {}).get(item["lemma_id"], {}).get(phrase)
+        if sid is not None:
+            item.update(form=None, match_type="phrase", reading={"spelling": phrase, "sense_id": sid})
+            return item
+        written = query.strip()
+        sid = getattr(self.repository, "readings", {}).get((item["lemma_id"], written))
+        if sid is not None:
+            item["reading"] = {"spelling": written, "sense_id": sid}
+        return item
 
     async def lookup(self, query: str, limit: int = 5) -> dict[str, Any]:
         start = time.perf_counter()
         candidates = self.dictionary.lookup(query, limit=limit)
         if not candidates:
             candidates = await self.repository.fuzzy_lookup(normalize_query(query), limit)
-        best_match = candidates[0].to_public_dict() if candidates and candidates[0].confidence >= 0.85 else None
+        best_match = self._match(candidates[0], query) if candidates and candidates[0].confidence >= 0.85 else None
         did_you_mean = [] if best_match is not None else [candidate.to_public_dict() for candidate in candidates]
         result = {
             "query": query,
@@ -67,7 +84,7 @@ class SearchService:
     async def suggest(self, query: str, limit: int = 10) -> dict[str, Any]:
         start = time.perf_counter()
         candidates = self.dictionary.suggest(query, limit=limit)
-        if len(candidates) < limit:
+        if len(candidates) < limit and not (candidates and " " in normalize_query(query)):
             seen = {candidate.lemma.lemma_id for candidate in candidates}
             for candidate in await self.repository.fuzzy_suggest(normalize_query(query), limit):
                 if candidate.lemma.lemma_id not in seen:
@@ -78,7 +95,7 @@ class SearchService:
         result = {
             "query": query,
             "mode": "suggest",
-            "suggestions": [candidate.to_public_dict() for candidate in candidates],
+            "suggestions": [self._match(candidate, query) for candidate in candidates],
         }
         await self._log(
             query=query,

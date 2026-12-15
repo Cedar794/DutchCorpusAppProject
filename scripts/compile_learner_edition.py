@@ -15,7 +15,9 @@ import re
 import unicodedata
 
 HAN = re.compile(r"[\u3400-\u9fff]")
-MARKER = re.compile(r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|ditransitief", re.I)
+MARKER = re.compile(r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|ditransitief|"
+                    r"\b(?:synset|wordnet)\b|this means to sense|or be in that state|"
+                    r"或处于该状态|这个动作或状态|表示词义|\bgeen meervoud\b", re.I)
 TAGS = dict(N='NOUN', WW='VERB', BW='ADV', VZ='ADP', VG='CONJ', TW='NUM',
             VNW='PRON', TSW='INTJ', SYMBOOL='SYM', SCONJ='CONJ')
 KNOWN = set("ABBR ADJ ADP ADV ADVERB-NUM AUX CONJ DET INTJ LID NOUN NUM ORDN PART "
@@ -135,7 +137,14 @@ def word_class(lemma, senses, forms, manual):
 
 def choose_forms(forms, spelling, pos, kind, rejected=(), approved=()):
     seen = set()
-    for f in sorted(forms, key=lambda f: (-FORM_QUALITY[f['ft'].split('_')[0]], -f['freq'], f['id'])):
+    def rank(f):
+        quality = FORM_QUALITY[f['ft'].split('_')[0]]
+        # Among identical headword spellings prefer morphology from a
+        # published POS. A canonical spelling alone does not prove its tag.
+        unrelated = quality == 4 and pos_tag(f['pos'] or '') not in pos
+        return -quality, unrelated, -f['freq'], f['id']
+
+    for f in sorted(forms, key=rank):
         quality = FORM_QUALITY[f['ft'].split('_')[0]]
         written = clean(f['form']).replace('_', ' ')
         token = written.casefold()
@@ -226,6 +235,24 @@ def compile_edition(base, edition, draft):
         additional[int(sid)].append(make_example([int(eid), '', '', None, None], nl, zh))
     groups = collections.defaultdict(list)
     words, meanings, decisions, selected, issues, texts = [], [], [], [], [], {}
+    citations = {}
+    def cite(lid, title, url, ids=()):
+        if (not title or not re.fullmatch(r'https://[a-zA-Z0-9.-]+/[^\s]*', url)
+                or (lid, url) in citations):
+            raise ValueError(f'Invalid or duplicate reference {lid}')
+        if len(set(ids)) != len(ids) or set(ids) - {m['sid'] for m in groups[lid]}:
+            raise ValueError(f'Invalid citation scope {lid}')
+        citations[lid, url] = (edition, lid, title, url, '{' + ','.join(map(str, ids)) + '}')
+
+    new_words = keyed(base / 'supplements.tsv', 4)
+    source_ids = {r['lid'] for r in rows.values()}
+    for lid, (word, kind, title, url) in new_words.items():
+        if (lid < EDITORIAL_ID or lid in source_ids or lid in aliases or lid in spelling
+                or kind not in ('word', 'proper') or not word or word != clean(word)):
+            raise ValueError(f'Invalid supplemental headword {lid}')
+        groups[lid] = []
+        cite(lid, title, url)
+        spelling[lid] = [word, kind]
     seen = set()
     files = sorted(base.glob('[ABCD]/[0-9][0-9][0-9].out'))
     for path in files:
@@ -282,13 +309,32 @@ def compile_edition(base, edition, draft):
             raise ValueError(f'Invalid editorial position {lid}/{sid}')
         pos = pos_tag(tag)
         nl, note = definition(nl, pos, note)
-        item = dict(sid=sid, lemma=groups[lid][0]['lemma'], pos=pos, zh=clean(zh), en=clean(en), nl=nl,
+        lemma = new_words[lid][0] if lid in new_words else groups[lid][0]['lemma']
+        item = dict(sid=sid, lemma=lemma, pos=pos, zh=clean(zh), en=clean(en), nl=nl,
                     note=note, examples=[make_example([sid, '', '', None, None], ex, tr), *additional[sid]],
                     ids=[], batch='editorial')
         problems = problems_for(item, groups[lid])
         if problems:
             issues.append(('editorial', lid, item['lemma'], sid, ','.join(problems), zh, en, nl))
         groups[lid].insert(position-1, item)
+    if any(not groups[lid] for lid in new_words):
+        raise ValueError('Supplemental headword without a meaning')
+    for lid, title, url, *scope in read_lines(base / 'references.tsv'):
+        if int(lid) not in groups or int(lid) in aliases:
+            raise ValueError(f'Unknown reference target {lid}')
+        if len(scope) > 1:
+            raise ValueError(f'Invalid citation scope {lid}')
+        cite(int(lid), title, url, [int(i) for i in scope[0].split(',')] if scope and scope[0] else [])
+    articles = {sid: a for sid, (a,) in keyed(base / 'articles.tsv', 1).items()}
+    nouns = {s['sid'] for lid, group in groups.items() if lid not in aliases
+             for s in group if s['pos'] == 'NOUN'}
+    if articles.keys() - nouns or set(articles.values()) - {'de','het','de / het'}:
+        raise ValueError('Invalid article or non-noun target')
+    readings = {sid: word for sid, (word,) in keyed(base / 'readings.tsv', 1).items()}
+    active = {s['sid'] for lid, group in groups.items() if lid not in aliases for s in group}
+    if readings.keys() - active or any(not w or len(w) > 128 or w != clean(w) or HAN.search(w)
+                                      for w in readings.values()):
+        raise ValueError('Invalid spelling or reading target')
     for lid, (other, sid) in aliases.items():
         if (lid not in groups or other in aliases or len(groups[lid]) != 1 or
                 not any(s['sid'] == sid for s in groups.get(other, []))):
@@ -314,18 +360,43 @@ def compile_edition(base, edition, draft):
                 if (lid, f[1]) not in extra_forms)
         for i, s in enumerate(senses, 1):
             key = None
+            reading = readings.get(s['sid'], word)
             if kind != 'unresolved' and lid not in aliases:
-                text = embedding_text(word, s['zh'], s['en'], s['nl'])
+                text = embedding_text(reading, s['zh'], s['en'], s['nl'])
                 key = digest(text)
                 texts[key] = text
             meanings.append((edition, lid, s['sid'], i, s['pos'], s['nl'], s['zh'], s['en'], s['note'],
                              json.dumps(s['examples'], ensure_ascii=False, separators=(',', ':')), key))
-            review.append(dict(lid=lid, word=word, kind=kind, redirect=aliases.get(lid), **s))
+            review.append(dict(lid=lid, word=word, kind=kind, redirect=aliases.get(lid),
+                               reading=reading, article=articles.get(s['sid']), **s))
     exids = [e['id'] for s in review for e in s['examples']]
     if len(exids) != len(set(exids)):
         raise ValueError('Repeated example ID')
     if form_labels.keys() - {f[2] for f in selected if f[4]}:
         raise ValueError('Unknown or hidden form label')
+    visible_forms = extra_forms | {(f[1], f[3]) for f in selected if f[4]}
+    named_readings = {(r['lid'], r['reading']) for r in review}
+    searchable = {(r['lid'], r['sid']) for r in review if not r['redirect'] and r['kind'] != 'unresolved'}
+    form_senses = {}
+    for raw_lid, form, raw_sid in read_lines(base / 'form-senses.tsv'):
+        lid, sid = int(raw_lid), int(raw_sid)
+        key = lid, form
+        if (key in form_senses or key in named_readings or key not in visible_forms
+                or (lid, sid) not in searchable):
+            raise ValueError(f'Invalid sense-specific inflection {lid}/{form}/{sid}')
+        form_senses[key] = sid
+    # Curated example and usage lookups are independent of word forms.
+    # Never shadow an existing word, spelling or verb form with a collocation.
+    phrases = {}
+    reserved = {word.casefold().replace("’", "'") for _, word in visible_forms | named_readings}
+    eligible = {sid for _, sid in searchable}
+    for phrase, raw_sid in read_lines(base / 'phrases.tsv'):
+        key, sid = phrase.casefold().replace("’", "'"), int(raw_sid)
+        if (key in phrases or key in reserved or sid not in eligible or ' ' not in phrase
+                or phrase != clean(phrase) or len(phrase) > 128 or HAN.search(phrase)
+                or MARKER.search(phrase)):
+            raise ValueError(f'Invalid collocation {phrase}/{sid}')
+        phrases[key] = (edition, phrase, sid)
     corpus = []
     for eid, (lid, zh) in keyed(base / 'corpus.tsv', 2).items():
         lid = int(lid)
@@ -350,10 +421,11 @@ def compile_edition(base, edition, draft):
         for _, lid, fid, written, visible, _ in selected:
             print(lid, fid, written, int(visible), sep='|', file=fh)
     print(dict(files=len(files), words=len(words), meanings=len(meanings), sources=len(decisions),
-               redirects=len(aliases), additions=len(additions),
+               new_words=len(new_words), articles=len(articles), citations=len(citations), readings=len(readings),
+               redirects=len(aliases), additions=len(additions), form_senses=len(form_senses),
                withheld=sum(1 for d in decisions if d[2] is None), examples=sum(len(s['examples']) for s in review),
                forms=len(selected), added_forms=len(supplements), corpus=len(corpus),
-               expressions=len(expressions), inputs=len(texts), issues=len(issues)))
+               expressions=len(expressions), phrases=len(phrases), inputs=len(texts), issues=len(issues)))
     if draft:
         return
     if issues:
@@ -369,8 +441,15 @@ def compile_edition(base, edition, draft):
         for table, values in [
             ('editions(edition,source_sha256,embedding_model,index_version)',
              [(edition, sha, 'text-embedding-v4', 'learner-v1')]),
-            ('words', words), ('meanings', meanings), ('decisions', decisions), ('forms', selected),
-            ('form_additions', supplements), ('corpus', corpus), ('expressions', expressions),
+            ('words(edition,lemma_id,spelling,kind)', words), ('meanings', meanings),
+            ('citations', citations.values()),
+            ('articles', [(edition, sid, value) for sid, value in articles.items()]),
+            ('readings', [(edition, sid, value) for sid, value in readings.items()]),
+            ('decisions', decisions), ('forms', selected),
+            ('form_additions', supplements),
+            ('form_senses', [(edition, lid, form, sid) for (lid, form), sid in form_senses.items()]),
+            ('phrases', phrases.values()),
+            ('corpus', corpus), ('expressions', expressions),
             ('redirects', [(edition, lid, other, sid) for lid, (other, sid) in aliases.items()])
         ]:
             print(f"copy learner.{table} from stdin with (format csv);", file=f)
@@ -379,7 +458,7 @@ def compile_edition(base, edition, draft):
         # The activation checks join all these tables. Old pg_stats from a
         # small pilot can otherwise cause a quadratic nested loop on first load.
         for name in ('words', 'meanings', 'decisions', 'forms', 'form_additions',
-                     'corpus', 'expressions', 'redirects'):
+                     'corpus', 'expressions', 'redirects', 'citations', 'articles', 'readings', 'form_senses', 'phrases'):
             print(f'analyze learner.{name};', file=f)
         print('commit;', file=f)
     with gzip.open(out / 'inputs.jsonl.gz', 'wt', encoding='utf8') as f:

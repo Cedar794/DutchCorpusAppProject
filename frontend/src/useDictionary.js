@@ -188,7 +188,11 @@ export function useDictionary() {
       if (signal.aborted) return;
       const term = q || data.lemma;
       updateQuery(term);
-      const matched = data.senses.items.find((s) => s.sense_id === senseId);
+      const selectedId = senseId || (kind === "lookup" &&
+        (data.readings?.find((x) => x.spelling === term.trim())?.sense_id ||
+          data.phrases?.find((x) => x.spelling === term.trim())?.sense_id ||
+          data.forms?.items?.find((x) => x.form === term.trim())?.sense_id));
+      const matched = data.senses.items.find((s) => s.sense_id === selectedId);
       save(
         { kind: "entry", data, q: term, mode: kind, back, matchedId: matched?.sense_id },
         entryHash(id, term, kind, matched?.sense_id),
@@ -224,14 +228,15 @@ export function useDictionary() {
             });
       if (signal.aborted) return;
       if (kind === "lookup" && data.best_match) {
+        const matchedId = data.best_match.reading?.sense_id;
         const entry = await request(
-          `/entries/${data.best_match.lemma_id}?sense_limit=10&example_limit=3`,
+          `/entries/${data.best_match.lemma_id}?sense_limit=${matchedId ? 50 : 10}&example_limit=3`,
           { signal },
         );
         if (signal.aborted) return;
         save(
-          { kind: "entry", data: entry, q, mode: kind, back: null },
-          entryHash(entry.lemma_id, q, kind),
+          { kind: "entry", data: entry, q, mode: kind, back: null, matchedId },
+          entryHash(entry.lemma_id, q, kind, matchedId),
         );
       } else
         save(
@@ -310,7 +315,8 @@ export function useDictionary() {
     history.pushState(null, "", queryHash(m, r.query));
   }
   function choose(item) {
-    return openEntry(item.lemma_id, item.form || item.lemma, "lookup");
+    return openEntry(item.lemma_id, item.reading?.spelling || item.form || item.lemma,
+                     "lookup", false, null, item.reading?.sense_id);
   }
   function submit(e) {
     e?.preventDefault();
@@ -370,6 +376,13 @@ export function useDictionary() {
             },
           }
         : { ...v.data, [group]: merged };
+      if (data.sources) {
+        d.sources = Array.from(new Map(
+          [...(v.data.sources || []), ...data.sources].map((s) => [
+            s.source_id ?? s.url ?? s.name, s,
+          ]),
+        ).values());
+      }
       save({ ...v, data: d }, location.hash, true);
     });
   }

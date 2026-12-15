@@ -127,8 +127,9 @@ export default function App() {
                         onClick={() => api.choose(item)}
                       >
                         <Icon kind="search" />
-                        <span lang="nl">{item.lemma}</span>
-                        {item.form && item.form !== item.lemma && (
+                        <span lang="nl">{item.reading?.spelling || item.lemma}</span>
+                        {item.match_type === "phrase" && <small>搭配 · <span lang="nl">{item.lemma}</span></small>}
+                        {!item.reading && item.form && item.form !== item.lemma && (
                           <small lang="nl">{item.form}</small>
                         )}
                         <Icon />
