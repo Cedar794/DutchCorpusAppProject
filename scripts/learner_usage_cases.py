@@ -14,7 +14,7 @@ CASES = """877 David PROPN 大卫
 4559 koor NOUN 合唱 齐声
 7477 relevant ADJ 相关
 925 snijden VERB 切 相交
-294 precies ADJ,ADV 正好 确切
+294 precies ADJ,ADV,INTJ 正好 确切 没错
 7841 chronisch ADJ 慢性
 2396 gebeurtenis NOUN 事件
 2226 behoren AUX,VERB 属于 应当
@@ -65,9 +65,9 @@ CASES = """877 David PROPN 大卫
 4065 reeds ADV 已经
 68 bij ADP,ADJ,NOUN 旁边 蜜蜂 清醒
 983 rechts ADJ,ADV,NOUN 右边 右翼
-1043 koningin NOUN 女王 王后 蜂王
+1043 koningin NOUN 女王 王后 寡居 蜂王
 3153 oorzaak NOUN 原因
-691 zak NOUN 袋子 口袋
+691 zak NOUN 袋子 口袋 袋状器官
 3016 college NOUN 课程 学院
 7660 wijziging NOUN 修改
 7692 potentieel ADJ,ADV,NOUN 潜力 潜在
@@ -101,7 +101,7 @@ INFLECTIONS = (
     ('M', 'm', '大写字母'), ('belg', 'Belg', '挽马'), ('belgen', 'Belg', '挽马'),
     ('Belgen', 'Belg', '比利时人'), ('Schotten', 'schot', '苏格兰人'),
     ('schotten', 'schot', '隔板'), ('schiep', 'scheppen', '创造'),
-    ('schepte', 'scheppen', '舀'), ('overlegd', 'overleggen', '商量'),
+    ('schepte', 'scheppen', '舀'), ('overhaald', 'overhalen', '说服'),
     ('zeefde', 'zeven', '过筛'), ('elfen', 'elf', '精灵'),
     ('overgelegd', 'overleggen', '提交'), ('legde over', 'overleggen', '出示'),
     ('vrij.', 'vrij', '星期五'), ('Vrij.', 'vrij', '星期五'),
@@ -109,6 +109,16 @@ INFLECTIONS = (
     ('feb.', 'februari', '二月'), ('Sept.', 'september', '九月'),
     ('bijtte', 'bijten', '冰'), ('Joh.', 'joh', '约翰'), ('richard', 'Richard', '富人'),
     ('overgeladen', 'overladen', '转装'), ('laadden over', 'overladen', '转运'),
+    ('weggen', 'weg', '面包'), ('Sluise', 'sluis', '斯勒伊斯'),
+    ('kennisje', 'kennis', '熟人'), ('wijsjes', 'wijs', '旋律'),
+    ('verzetje', 'verzet', '消遣'), ('briljantje', 'briljant', '钻石'),
+    ('rechtser', 'rechts', '右翼'), ('rechtsere', 'rechts', '右翼'),
+    ('grager', 'graag', '热切'), ('gragere', 'graag', '热切'),
+    ('gatjes', 'gat', '屁股'), ('ietsjes', 'iets', '稍微'),
+    ('Franken', 'frank', '法兰克人'), ('Slaven', 'slaaf', '斯拉夫人'),
+    ('Chinesen', 'Chinese', '中国女子'), ('Perzen', 'pers', '波斯人'),
+    ('redens', 'reden', '比率'), ('posts', 'post', '帖子'),
+    ('boots', 'boot', '靴'), ('dallen', 'dal', '砖'), ('flaps', 'flap', '襟翼'),
     ('a.s.', 'aanstaande', '即将'), ('aanstaand', 'aanstaande', '即将'),
 )
 MULTI = {
@@ -121,6 +131,7 @@ SAME_SPELLING = {
     'bevatten': 'bevat', 'bewegen': 'bewogen',
 }
 COLLOCATIONS = (
+    ('voor een schijntje', 'schijntje', '极低'), ('ten zeerste', 'zeer', '非常'),
     ('om de', 'om', '每隔'), ('om de dag', 'om', '每隔'),
     ('aandacht schenken aan', 'schenken', '关注'), ('in koor', 'koor', '齐声'),
     ("met z'n vieren", 'vieren', '四个人'), ('arm aan', 'arm', '含量低'),
@@ -138,6 +149,10 @@ COLLOCATIONS = (
     ('het vervelende', 'vervelend', '麻烦'), ('op de kleintjes letten', 'kleintje', '小额'),
     ('ik ben het zat', 'zat', '受够'), ('tijd zat', 'zat', '足够'),
     ('wees voorzichtig', 'zijn', '状态'), ('baden in het zweet', 'baden', '浸在'),
+    ('geen dank', 'dank', '感谢'), ('dat geeft niet', 'geven', '要紧'),
+    ('goed zijn in', 'goed', '擅长'), ('ergens goed in zijn', 'goed', '擅长'),
+    ('om de twee weken', 'om', '每隔'), ('hoe gaat het', 'gaan', '如何'),
+    ('met iemand afspreken', 'afspreken', '见面'), ('een slaapje doen', 'slaap', '睡眠'),
     ('met een gerust geweten', 'geweten', '良心'), ('voer voor discussie', 'voer', '讨论'),
 )
 
@@ -178,6 +193,13 @@ async def verify_usage(service):
         if word == 'week':
             check('七' not in items[0]['translation_zh'] and items[0]['article'] == 'de',
                   word, 'primary temporal sense')
+        if word == 'beslag':
+            check(any(s['article'] == 'het' and '扣押' in s['translation_zh'] for s in items),
+                  word, 'legal noun article')
+        if word == 'zak':
+            organs = [s for s in items if '袋状器官' in s['translation_zh']]
+            check(len(organs) == 1 and len(organs[0]['examples']['items']) >= 2,
+                  word, 'generic sac with two distinct examples')
         if word == 'schenken':
             texts = [x['ex_nl'].casefold() for s in items for x in s['examples']['items']]
             check(any('aandacht' in t for t in texts), word, 'missing collocation')
@@ -215,7 +237,25 @@ async def verify_usage(service):
         sid = match['reading']['sense_id']
         check(any(s['sense_id'] == sid and term in s['translation_zh']
                   for s in entry['senses']['items']), spelling, 'wrong linked sense')
-    shared = [('aanstaand', 'aanstaande', 'aanstaan')]
+    for spelling, head in (
+        ('overlegd', 'overleggen'), ('spreek af', 'afspreken'), ('spreekt af', 'afspreken'), ('spreken af', 'afspreken'),
+        ('werkten over', 'overwerken'), ('kwamen terug', 'terugkomen'), ('legde uit', 'uitleggen'),
+        ('pannenkoekje', 'pannenkoek'), ('pannenkoekjes', 'pannenkoek'),
+        ('sluisje', 'sluis'), ('sluisjes', 'sluis'), ('slaapje', 'slaap'), ('slaapjes', 'slaap'),
+        ("webpagina's", 'webpagina'), ('goeiemiddag', 'goedemiddag'),
+    ):
+        match = (await service.lookup(spelling))['best_match']
+        check(match and match['lemma'] == head and match['form'] == spelling, spelling, 'inflection')
+        entry = await service.entry(match['lemma_id'], form_limit=100)
+        check(any(f['form'] == spelling for f in entry['forms']['items']), spelling, 'visible form')
+    for prefix in ('pannenkoekj', 'slaapj', 'spreek a'):
+        suggestions = (await service.suggest(prefix))['suggestions']
+        check(suggestions and any(s['match_type'] == 'form_prefix' for s in suggestions),
+              prefix, 'incomplete form should have a prefix match')
+        check(not any(s['match_type'].endswith('_exact') and (s['form'] or s['lemma']) != prefix
+                      for s in suggestions), prefix, 'incorrect exact match')
+    shared = [('aanstaand', 'aanstaande', 'aanstaan'), ('kleintjes', 'kleintje', 'klein'),
+              ('vervelende', 'vervelend', 'vervelen')]
     # The unqualified query should not jump straight to the specialised use.
     for lid, spelling, sid in ((1434,'vervelende',5361), (2225,'kleintjes',40813),
                                (4971,'primitieve',37979), (1645,'kastje',28137)):
@@ -228,7 +268,8 @@ async def verify_usage(service):
         'zat': ('受够', {'zitten', 'zaterdag'}), 'geweten': ('良心', {'weten', 'wijten'}),
         'baden': ('洗澡', {'bidden', 'bad'}), 'zagen': ('锯', {'zien', 'zaag'}),
         'voer': ('饲料', {'voeren', 'varen'}), 'wees': ('孤儿', {'zijn', 'wijzen'}),
-        'bekende': ('熟人', {'bekend', 'bekennen'}),
+        'bekende': ('熟人', {'bekend', 'bekennen'}), 'schijntje': ('价钱', {'schijn'}),
+        'bewogen': ('动荡', {'bewegen'}), 'bedankt': ('谢谢', {'bedanken'}),
     }
     for spelling, (meaning, others) in separate.items():
         match = (await service.lookup(spelling))['best_match']

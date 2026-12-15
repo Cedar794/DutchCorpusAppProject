@@ -134,9 +134,19 @@ class SearchRepository:
                 r["frequency"], recommend=r["kind"] != "unresolved",
             ) for r in rows if r["target_id"] is None
         }
+        reading_rows = await connection.fetch("""
+            select m.lemma_id,r.spelling,m.sense_id,r.auto_select
+            from learner.readings r join learner.meanings m using (edition,sense_id)
+            where m.edition=$1 order by m.ordinal
+        """, edition)
+        # Some inflections have their own reading as well as the usual
+        # grammatical role. Prefer the entry explaining both, without jumping
+        # to the specialised sense (e.g. kleintjes in a fixed expression).
+        displayed = {(r["lemma_id"], r["spelling"]) for r in reading_rows if not r["auto_select"]}
         forms = [
             FormSummary(r["form_id"], r["spelling"], normalize_query(r["spelling"]),
-                        words[r["lemma_id"]], r["is_canonical"], r["frequency"], r["visible"])
+                        words[r["lemma_id"]], r["is_canonical"], r["frequency"], r["visible"],
+                        has_named_reading=(r["lemma_id"], r["spelling"]) in displayed)
             for r in await connection.fetch("""
                 select v.form_id,v.lemma_id,v.spelling,v.visible,f.is_canonical,coalesce(t.freq_count,0) frequency
                 from learner.forms v join public.forms f on f.id=v.form_id
@@ -161,11 +171,9 @@ class SearchRepository:
         # spelling selects a reading only when the user supplied that spelling.
         readings = {}
         known = {(f.lemma.lemma_id, f.form_norm) for f in forms if f.recommend}
-        for r in await connection.fetch("""
-            select m.lemma_id,r.spelling,m.sense_id
-            from learner.readings r join learner.meanings m using (edition,sense_id)
-            where m.edition=$1 and r.auto_select order by m.ordinal
-        """, edition):
+        for r in reading_rows:
+            if not r["auto_select"]:
+                continue
             word = words.get(r["lemma_id"])
             if not word or not word.recommend or word.lemma == r["spelling"]:
                 continue
@@ -239,7 +247,7 @@ class SearchRepository:
                         and v.text_hash=any($6::text[])
                         and not exists(select 1 from nearest n where n.text_hash=v.text_hash)
                     )
-                    select m.sense_id,m.lemma_id,m.ordinal,w.spelling lemma,r.spelling reading,
+                    select m.sense_id,m.lemma_id,m.ordinal,m.pos,w.spelling lemma,r.spelling reading,
                            case when w.kind='word' then l.level end level,
                            m.definition_nl,m.zh translation_zh,m.en translation_en,
                            1.0-n.distance similarity,coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
@@ -271,6 +279,7 @@ class SearchRepository:
                 vector_similarity=float(row["similarity"]),
                 sense_order=row["ordinal"] if self.edition else None,
                 reading=row["reading"] if self.edition else None,
+                pos=row["pos"] if self.edition else None,
                 frequency=int(row["frequency"] or 0),
             )
             for row in rows

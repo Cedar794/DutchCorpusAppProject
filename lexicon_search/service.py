@@ -131,8 +131,17 @@ class SearchService:
         top_lemma_ids = [int(item["lemma_id"]) for item in results]
         top_sense_ids = [int(item["matched_sense"]["sense_id"]) for item in results if item.get("matched_sense")]
         related_results = []
-        if include_related:
-            related = await self.repository.load_related_results(top_lemma_ids, top_sense_ids)
+        if include_related and results:
+            # A headword's neighbours need not translate its idioms. Only the
+            # strongest standalone hit can supply related words in the learner
+            # edition; a secondary suggestion must never start another topic.
+            sources = results
+            if getattr(self.repository, "edition", None):
+                sources = [] if results[0].get("matched_phrase") else results[:1]
+            related = await self.repository.load_related_results(
+                [item["lemma_id"] for item in sources],
+                [item["matched_sense"]["sense_id"] for item in sources if item.get("matched_sense")],
+            ) if sources else []
             related_results = [
                 {
                     "lemma_id": item.lemma_id,

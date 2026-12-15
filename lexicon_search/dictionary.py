@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 
 from lexicon_search.models import FormSummary, LemmaSummary, LookupCandidate
 from lexicon_search.normalization import accent_key, normalize_query, punctuation_key
@@ -74,8 +75,9 @@ class DictionaryIndex:
     def suggest(self, query: str, limit: int = 10) -> list[LookupCandidate]:
         normalized = normalize_query(query)
         candidates = self.prefix_entries.get(normalized, [])
-        return _dedupe_candidates(candidates, normalized, query.strip(),
-                                  distinct_phrases=" " in normalized)[:limit]
+        ranked = _dedupe_candidates(candidates, normalized, query.strip(),
+                                    distinct_phrases=" " in normalized)[:limit]
+        return [_suggestion(item, normalized) for item in ranked]
 
     def alternatives(self, lemma_id: int, spelling: str) -> list[dict]:
         """Expose other exact readings of this spelling, never unverified corpus guesses."""
@@ -92,9 +94,28 @@ def _prefixes(value: str) -> list[str]:
     return [value[:index] for index in range(1, min(len(value), maximum) + 1)]
 
 
+def _suggestion(item: LookupCandidate, query: str) -> LookupCandidate:
+    """The prefix index stores full spellings. Only a completed word is exact."""
+    full = normalize_query(item.form or item.lemma.lemma)
+    if full == query or (item.match_type == "phrase" and full.replace("’", "'") == query):
+        return item
+    score = dictionary_score(
+        exact_match=False, normalized_similarity_value=len(query) / max(len(full), 1),
+        frequency=item.lemma.frequency, is_canonical=item.is_canonical, level=item.lemma.level,
+    ).score
+    if item.is_canonical and full == item.lemma.lemma_norm:
+        return replace(item, match_type="lemma_prefix", form=None, form_id=None,
+                       score=score, confidence=min(score, 1.0))
+    return replace(item, match_type=item.match_type.replace("_exact", "_prefix"),
+                   score=score, confidence=min(score, 1.0))
+
+
 def _candidate_from_form(form: FormSummary, query: str, match_type: str) -> LookupCandidate:
+    # A spelling attested only in the corpus can suggest an entry, but must
+    # not claim that the queried spelling is one of its published forms.
+    hint = not form.recommend and not form.is_canonical
     breakdown = dictionary_score(
-        exact_match=form.form_norm == query,
+        exact_match=not hint and form.form_norm == query,
         normalized_similarity_value=normalized_similarity(query, form.form_norm),
         frequency=form.frequency or form.lemma.frequency,
         is_canonical=form.is_canonical,
@@ -102,10 +123,11 @@ def _candidate_from_form(form: FormSummary, query: str, match_type: str) -> Look
     )
     return LookupCandidate(
         lemma=form.lemma,
-        form_id=form.form_id,
-        form=form.form,
-        match_type="phrase" if form.is_phrase else match_type,
+        form_id=None if hint else form.form_id,
+        form=None if hint else form.form,
+        match_type="form_hint" if hint else ("phrase" if form.is_phrase else match_type),
         is_canonical=form.is_canonical and form.recommend,
+        has_named_reading=form.has_named_reading and form.recommend,
         score=breakdown.score,
         confidence=min(breakdown.score, 1.0),
     )
@@ -135,13 +157,14 @@ def _dedupe_candidates(candidates: list[LookupCandidate], query: str, written: s
     # A frequent inflection of another word must not hide an exact headword.
     def priority(item):
         exact_form = item.form is not None and normalize_query(item.form) == query
-        return (item.lemma.lemma_norm != query, item.lemma.lemma != written,
+        return (item.match_type == "form_hint", item.lemma.lemma_norm != query, item.lemma.lemma != written,
                 item.match_type != "lemma_exact" if item.lemma.lemma_norm == query else False,
                 item.form != written, not exact_form,
                 # An exact base form outranks a participle of another
                 # headword; abbreviated and regular forms can also tie at
                 # the cap of the frequency boost. Use frequency before A-Z.
                 exact_form and not item.is_canonical,
+                exact_form and not item.has_named_reading,
                 -item.score, -item.lemma.frequency, item.lemma.lemma)
 
     best: dict[tuple[int, str | None], LookupCandidate] = {}

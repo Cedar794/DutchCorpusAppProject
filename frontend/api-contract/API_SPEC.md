@@ -76,7 +76,8 @@ GET /entries/1?form_offset=50
 - `query`：必填，1–512 字符，不能全空白。
 - `limit`：默认 10，范围 1–50；部署配置若另设更低上限，会以 422 拒绝更大值。
 - `include_related`：布尔值，默认 true；false 时不读取关联词。
-- 直接调用 Qwen3.7-Flash 改写，再调用 text-embedding-v4 查询现有向量。没有独立意图分类步骤，也没有把检索结果再交给模型生成答案。
+- Qwen3.7-Flash 改写描述，text-embedding-v4 生成查询向量。原始输入同时匹配已审核的词义和搭配。没有完整匹配且改写成功时，可再由同一 Flash 模型根据原查询和公开候选义项选择编号。模型只能从候选中选择，展示文字来自词典。纯标点输入直接返回空列表。
+- 改写、选择和向量请求共享后台预算。选择超时、不可用或返回格式异常时，按本地相似度和译义匹配筛选。选择成功且没有合适项时，主结果和关联词都为空。
 - 接口没有公开的 `original/rewrite` 模式参数。本包带 `-original` 的场景来自测试时关闭改写的对照组，不是前端可提交的新参数。
 
 ## 4. 响应字段说明
@@ -89,7 +90,7 @@ GET /entries/1?form_offset=50
 - `reading` 存在时，用 `spelling` 区分大小写或匹配搭配，用 `sense_id` 定位义项。`match_type` 为 `phrase` 时还可显示搭配的中英文译义。同一义项可能命中不同短语，切换短语时保留准确拼写。
 - `entry_url`：相对详情路径，使用同一个 API base URL 访问。
 - `form_id`、`form`：命中词形，允许 null；不要用它们代替词头标题。
-- `match_type`：匹配方式，例如 form_exact、lemma_exact、lemma_fuzzy、form_fuzzy；适合做辅助说明，不用于决定业务分支。
+- `match_type` 标示匹配方式。完整拼写用 `form_exact` 或 `lemma_exact`，前缀联想用 `form_prefix` 或 `lemma_prefix`，模糊匹配用 `form_fuzzy` 或 `lemma_fuzzy`。仅有语料依据的未确认拼写可用 `form_hint` 提示词头，`form` 和 `form_id` 为空。前端按 `best_match` 与 `did_you_mean` 选择页面状态。
 - `score`：排序分；`confidence`：0–1 的内部启发式分数，均不是校准过的概率。是否明确命中以 `best_match` 是否为 null 为准。
 
 ### 通用 Page<T>
@@ -147,14 +148,14 @@ GET /entries/1?form_offset=50
 - `query` 是原输入；`language` 当前固定 unknown，不能当作检测结果。
 - `results` 是主结果数组，每项含词头、entry_url、分级、score、matched_sense 和 matched_reason。
 - `matched_sense` 有 sense_id、荷英中简明释义及 semantic_score（原始向量相似度）。
-- `matched_reason` 包括 semantic_score、frequency_boost、level_boost；最终 score 是加权排序分，可能超过 1，**不要显示为“准确率百分比”**。
+- `matched_reason` 记录原始相似度、词频和分级加分。可选的 `phrase_match`、`gloss_match`、`sense_selection` 分别记录搭配匹配、译义匹配和候选筛选对排序的影响。最终 score 可能超过 1，不能当成准确率。
 - `matched_phrase` 存在时优先展示命中的完整搭配。进入详情时保留搭配的拼写及 `sense_id`。
-- `related_results` 展示为独立的关联词区域。`source_result_lemma_id` 和可空的 `source_result_sense_id` 指向主结果。`lemma_id`、`entry_url` 和可空的 `matched_sense` 指向关联词及其目标义项。使用目标的 `level` 和 `matched_sense.sense_id`，不要用来源 ID 跳转。`relation_type`、`source`、`score` 说明关系和排序，关联词的 `matched_sense` 不含向量分数。
+- 学习版只从首条直接命中的义项读取关联词。首条为固定搭配时跳过扩展。`related_results` 展示为独立的关联词区域。`source_result_lemma_id` 和可空的 `source_result_sense_id` 指向主结果。`lemma_id`、`entry_url` 和可空的 `matched_sense` 指向关联词及其目标义项。使用目标的 `level` 和 `matched_sense.sense_id`，不要用来源 ID 跳转。`relation_type`、`source`、`score` 说明关系和排序，关联词的 `matched_sense` 不含向量分数。
 - `query_rewrite`：实际用于检索的 query、status、model、prompt_version。rewritten 表示改写，unchanged 表示调用后保留原文；其他状态为关闭、未配置或回退原因。完整状态枚举见类型文件。
 
 可在用户需要时显示“用于搜索的描述”，并允许看到原文；默认界面不必展示供应商、预算账本等服务实现信息。回退成功时仍正常展示结果，可用简短提示“已按原描述搜索”。
 
-接口当前没有低相关性拒答阈值；无关或恶意输入也可能返回最相近的词。不要仅凭 results 非空声称输入一定与词库有关，也不能把模型输出当成执行指令。用户输入和数据库文本均按纯文本转义显示。
+`limit` 是最多返回条数。完整译义或搭配命中时只保留完整匹配。描述检索可返回少于上限的结果或空列表。结果为空时提示换一种说法。相关度筛选不能保证排除所有误判。用户输入和数据库文本均按纯文本转义显示。
 
 词性、否定等限制目前作为检索文本参与向量匹配，没有硬性词性过滤或逻辑求解保证。卡片可能仍出现不满足限制的结果，须通过匹配义项和详情核对。结果列表不宜为每张卡片预加载全部详情，以免很快用完共享查询额度。
 

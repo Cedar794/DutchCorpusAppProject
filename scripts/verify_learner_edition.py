@@ -233,6 +233,22 @@ async def validate(db, options):
         from scripts.learner_usage_cases import verify_usage
         report.update(await verify_usage(service))
         report.update(await verify_relations(db, repo))
+        # Exercise the same top match as a normal lookup. A legitimate
+        # homograph can win only if the intended entry is still reachable.
+        for form in forms:
+            if not form.recommend:
+                continue
+            lid = form.lemma.lemma_id
+            hits = index.lookup(form.form)
+            require(hits and hits[0].confidence >= 0.85, ('not reachable', lid, form.form))
+            best_id = hits[0].lemma.lemma_id
+            if best_id == lid:
+                report['direct_routes'] += 1
+            else:
+                alternatives = index.alternatives(best_id, form.form)
+                require(any(a['lemma_id'] == lid for a in alternatives),
+                        ('unreachable homograph', form.form, lid, best_id))
+                report['alternative_routes'] += 1
         print('relations', report['relation_reviews'], report['unique_directed_links'], flush=True)
         print('usage', report['usage_cases'], report['linked_forms'], report['alternative_links'], flush=True)
     references = {}
@@ -280,8 +296,16 @@ async def validate(db, options):
                 require(sid in ids and repo.readings.get((lid, form['form'])) == sid,
                         ('wrong inflection', lid, form['form'], sid))
                 best = (await service.lookup(form['form']))['best_match']
-                if best and best['lemma_id'] == lid:
-                    require(best['reading']['sense_id'] == sid, ('inflection lookup', lid, sid))
+                require(best is not None, ('missing inflection', lid, form['form'], sid))
+                if best['lemma_id'] == lid:
+                    require(best.get('reading', {}).get('sense_id') == sid,
+                            ('inflection lookup', lid, sid))
+                    report['direct_inflections'] += 1
+                else:
+                    alternatives = index.alternatives(best['lemma_id'], form['form'])
+                    require(any(a['lemma_id'] == lid for a in alternatives),
+                            ('missing alternative inflection', lid, form['form'], sid))
+                    report['alternative_inflections'] += 1
                 report['form_senses'] += 1
         report['citations'] += sum(r['source_type'] == 'reference' for r in entry['sources'])
         for s in entry['senses']['items']:

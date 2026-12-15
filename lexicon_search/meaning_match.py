@@ -16,6 +16,7 @@ _SEPARATOR = re.compile("[;；]")
 _EDGE = " \t\n.。!?？！“”\""
 _LANGUAGE_LABEL = re.compile(r"[（(](?:英语|英文|法语|德语|西班牙语)(?:引词|词|介词|称谓)?[）)]")
 _HAN_CHAR = re.compile(r"[\u3400-\u9fff]")
+_OBJECT = re.compile(r"[\u3400-\u9fff]{1,6}")
 _CATEGORY_END = re.compile(r"的(?:工具|动物|人|东西|地方|器具|动词|名词|形容词)$")
 _WORD = re.compile(r"[^\W\d_\u3400-\u9fff]+")
 _TIME_NUMERAL = re.compile(r"(?<![\d.,+-])(10|[1-9])\s*(?=(?:天|日|周|个星期|分钟|小时)(?:以?后|之?[内后]|一次|$))")
@@ -120,7 +121,22 @@ def build_gloss_index(rows) -> dict[str, tuple[str, ...]]:
     return {key: tuple(values) for key, values in groups.items()}
 
 
-def gloss_boost(query: str, candidate: SemanticCandidate) -> float:
+@dataclass(frozen=True)
+class GlossMatch:
+    boost: float = 0.0
+    complete: bool = False
+
+
+def _matches_object_slot(query: str, term: str) -> bool:
+    """Match a short object inside a labelled Chinese gloss, e.g. 给……洗澡."""
+    left, sep, right = term.partition("……")
+    if (not sep or left not in {"给", "替", "帮", "把", "为", "对", "向", "使", "让", "将"}
+            or not _ZH.fullmatch(right) or not query.startswith(left) or not query.endswith(right)):
+        return False
+    return _OBJECT.fullmatch(query[len(left):-len(right)]) is not None
+
+
+def match_gloss(query: str, candidate: SemanticCandidate) -> GlossMatch:
     """Prefer the explicit equivalent, then the unqualified, everyday sense.
 
     A foreign citation like an English word in a book title is still available
@@ -129,13 +145,14 @@ def gloss_boost(query: str, candidate: SemanticCandidate) -> float:
     """
     query = gloss_key(query)
     if not query:
-        return 0.0
+        return GlossMatch()
     if (_LANGUAGE_LABEL.search(candidate.translation_zh)
             and (query == gloss_key(candidate.lemma)
                  or candidate.definition_nl.casefold().startswith("engels woord voor "))):
-        return 0.0
+        return GlossMatch()
     primary = candidate.sense_order == 1
-    best = 0.20 if query == gloss_key(candidate.definition_nl) else 0.0
+    complete = query == gloss_key(candidate.definition_nl)
+    best = 0.20 if complete else 0.0
     explicit_only = _NEGATION.search(query)
     description = is_description(query)
     # A common word inside a description is usually a clue, not the answer.
@@ -144,13 +161,24 @@ def gloss_boost(query: str, candidate: SemanticCandidate) -> float:
         best = max(best, 0.07)
     for literal, term in _equivalents(candidate.translation_zh, candidate.translation_en):
         if query == literal:
-            return 0.39 if primary else 0.31
-        if not term or term not in query or explicit_only:
+            return GlossMatch(0.39 if primary else 0.31, True)
+        if not term or explicit_only:
             continue
         if query == term:
             best = max(best, 0.21 if primary else 0.11)
+            complete = True
+        elif _matches_object_slot(query, term):
+            # An argument can change the sense. Prefer the matching frame
+            # over one shared word, but never displace a complete translation.
+            best = max(best, 0.17)
+        elif term not in query:
+            continue
         elif _ZH.fullmatch(term):
             best = max(best, scale * (0.065 if query.endswith(term) else 0.05))
         elif len(term) >= 4 and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", query):
             best = max(best, scale * 0.05)
-    return best
+    return GlossMatch(best, complete)
+
+
+def gloss_boost(query: str, candidate: SemanticCandidate) -> float:
+    return match_gloss(query, candidate).boost

@@ -1,4 +1,4 @@
-"""One Flash rewrite per semantic query, with bounded fallback to the original."""
+"""Bounded Flash rewrite and optional selection among published dictionary senses."""
 from __future__ import annotations
 
 import asyncio
@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import httpx
 
 from lexicon_search.api_budget import BudgetUnavailable
+from lexicon_search.models import SemanticCandidate
+from lexicon_search.sense_selection import request_body, selected_senses
 
 
 PROMPT_VERSION = 'rewrite-v2'
@@ -81,6 +83,40 @@ class BailianQueryRewriter:
         self.clock = clock
         self.circuit_until = 0.0
         self.gate = asyncio.Semaphore(2)
+        self.selection_until = 0.0
+
+    async def _complete(self, payload: dict):
+        async with self.gate:
+            async with asyncio.timeout(self.timeout):
+                response = await self.client.post('chat/completions', headers={
+                    'Authorization': f'Bearer {self.api_key}'}, json=payload)
+                response.raise_for_status()
+                choices = response.json()['choices']
+                if len(choices) != 1 or choices[0].get('finish_reason') != 'stop':
+                    raise ValueError('Incomplete completion')
+                return json.loads(choices[0]['message']['content'])
+
+    async def select_senses(self, query: str, candidates: list[SemanticCandidate]) -> tuple[int, ...] | None:
+        """Share the rewrite client's budget and concurrency guard. Never retry."""
+        if (not self.enabled or not self.api_key or self.gate.locked()
+                or self.clock() < max(self.selection_until, self.circuit_until)):
+            return None
+        payload, size = request_body(query, candidates, self.model)
+        if not size:
+            return None
+        try:
+            return selected_senses(await self._complete(payload), candidates, size)
+        except BudgetUnavailable:
+            return None
+        except httpx.HTTPStatusError as exc:
+            self.selection_until = self.clock() + 60
+            if exc.response.status_code in (401, 403):
+                self.circuit_until = float('inf')
+        except (TimeoutError, httpx.TimeoutException):
+            self.selection_until = self.clock() + 5
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            self.selection_until = self.clock() + 10
+        return None
 
     async def rewrite(self, query: str) -> RewriteResult:
         if not self.enabled:
@@ -92,30 +128,21 @@ class BailianQueryRewriter:
         if self.gate.locked():
             return RewriteResult(query,'busy')
         try:
-            async with self.gate:
-                async with asyncio.timeout(self.timeout):
-                    response = await self.client.post('chat/completions', headers={
-                        'Authorization':f'Bearer {self.api_key}'}, json={
-                        'model':self.model,'enable_thinking':False,'stream':False,
-                        'max_completion_tokens':256,'temperature':0,
-                        'messages':[{'role':'system','content':SYSTEM_PROMPT},
-                                    {'role':'user','content':query}],
-                        'response_format':RESPONSE_FORMAT,
-                    })
-                    response.raise_for_status()
-                    body = response.json()
-                    choices = body['choices']
-                    if len(choices) != 1 or choices[0].get('finish_reason') != 'stop':
-                        raise ValueError('Incomplete rewrite')
-                    result = json.loads(choices[0]['message']['content'])
-                    if not isinstance(result,dict) or set(result) != {'query'} or not isinstance(result['query'],str):
-                        raise ValueError('Invalid rewrite shape')
-                    rewritten = result['query'].strip()
-                    if not 1 <= len(rewritten) <= 512 or any(ord(c)<32 and c not in '\n\t' for c in rewritten):
-                        raise ValueError('Invalid rewrite text')
-                    if not constraints_preserved(query,rewritten):
-                        return RewriteResult(query,'constraint_fallback')
-                    return RewriteResult(rewritten,'unchanged' if rewritten == query else 'rewritten')
+            result = await self._complete({
+                'model': self.model, 'enable_thinking': False, 'stream': False,
+                'max_completion_tokens': 256, 'temperature': 0,
+                'messages': [{'role': 'system', 'content': SYSTEM_PROMPT},
+                             {'role': 'user', 'content': query}],
+                'response_format': RESPONSE_FORMAT,
+            })
+            if not isinstance(result, dict) or set(result) != {'query'} or not isinstance(result['query'], str):
+                raise ValueError('Invalid rewrite shape')
+            rewritten = result['query'].strip()
+            if not 1 <= len(rewritten) <= 512 or any(ord(c) < 32 and c not in '\n\t' for c in rewritten):
+                raise ValueError('Invalid rewrite text')
+            if not constraints_preserved(query, rewritten):
+                return RewriteResult(query, 'constraint_fallback')
+            return RewriteResult(rewritten, 'unchanged' if rewritten == query else 'rewritten')
         except BudgetUnavailable:
             return RewriteResult(query,'budget_unavailable')
         except httpx.HTTPStatusError as exc:
@@ -125,6 +152,6 @@ class BailianQueryRewriter:
         except (TimeoutError, httpx.TimeoutException):
             self.circuit_until = self.clock()+5
             return RewriteResult(query,'timeout')
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError):
             self.circuit_until = self.clock()+10
             return RewriteResult(query,'invalid_or_unavailable')
