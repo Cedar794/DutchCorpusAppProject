@@ -13,7 +13,7 @@
 - `reports/contract-validation.json`、`reports/replay-validation.json`：响应合同和回放检查回执。
 - `MANIFEST.sha256`：交付文件完整性清单。
 
-包内不含 API Key、密钥文件、数据库地址、原始向量或完整词库。真实后端尚未公网部署。
+包内不含 API Key、密钥文件、数据库地址、原始向量或完整词库。线上接口位于 `https://nederlands.com.cn`。2026-12-15 更新的类型和 OpenAPI 兼容原有响应。`mock/` 和真实查询报告保留 2026-10-23 录制内容，当前用词和字段以线上服务为准。
 
 ## 启动本地 Mock
 

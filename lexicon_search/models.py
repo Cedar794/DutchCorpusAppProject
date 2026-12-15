@@ -34,6 +34,7 @@ class LookupCandidate:
     match_type: str
     score: float
     confidence: float
+    is_canonical: bool = False
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +78,8 @@ class RelatedResult:
     source_result_sense_id: int | None
     source: str
     score: float
+    matched_sense: dict[str, Any] | None = None
+    level: int | None = None
 
 
 @dataclass(frozen=True)

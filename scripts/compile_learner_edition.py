@@ -15,7 +15,8 @@ import re
 import unicodedata
 
 HAN = re.compile(r"[\u3400-\u9fff]")
-MARKER = re.compile(r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|ditransitief|"
+MARKER = re.compile(r"woordenboek vermeldt (?:ook )?(?:deze betekenis|dit gebruik)|historische benaming voor een hoeveelheid|"
+                    r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|ditransitief|"
                     r"\b(?:synset|wordnet)\b|this means to sense|or be in that state|"
                     r"或处于该状态|这个动作或状态|表示词义|\bgeen meervoud\b", re.I)
 TAGS = dict(N='NOUN', WW='VERB', BW='ADV', VZ='ADP', VG='CONJ', TW='NUM',
@@ -208,6 +209,40 @@ def keyed(path, width):
     return result
 
 
+def reviewed_relations(base, edition, rows, searchable):
+    """Attach both ends to specific, visible meanings of the original words."""
+    output = {}
+    targets = {sid: lid for lid, sid in searchable}
+    reciprocal = set()
+    for fields in read_lines(base / 'relations.tsv'):
+        source, rid, first, last, old, confidence, left, right, kind, reason = fields
+        key = source, int(rid)
+        first, last = int(first), int(last)
+        if (source not in ('sense_relations', 'lemma_relations') or key in output
+                or not 0 <= float(confidence) <= 1 or not HAN.search(reason)):
+            raise ValueError(f'Invalid or duplicate relation review: {key}')
+        if ((source == 'sense_relations' and old != 'same_synset') or
+                (source == 'lemma_relations' and old not in
+                 ('family_head', 'family_member', 'collocation', 'related'))):
+            raise ValueError(f'Unexpected source type for relation: {key}')
+        if not kind and not left and not right:
+            left = right = kind = None
+        else:
+            left, right = int(left), int(right)
+            expected = (first, last)
+            if source == 'sense_relations':
+                expected = tuple(rows.get(sid, {}).get('lid') for sid in expected)
+                reciprocal.add((left, right, kind))
+            if (kind not in (old, 'related') or None in expected or expected[0] == expected[1]
+                    or expected != (targets.get(left), targets.get(right))):
+                raise ValueError(f'Wrong word or hidden target in relation: {key}')
+        output[key] = (edition, *key, first, last, old, confidence, left, right, kind, reason)
+    for left, right, kind in reciprocal:
+        if (right, left, kind) not in reciprocal:
+            raise ValueError(f'Asymmetric sense relation: {left}, {right}')
+    return list(output.values())
+
+
 def compile_edition(base, edition, draft):
     if not re.fullmatch('[a-z0-9][a-z0-9.-]{0,63}', edition) or (edition == 'draft' and not draft):
         raise ValueError('Invalid edition ID')
@@ -375,6 +410,17 @@ def compile_edition(base, edition, draft):
     if form_labels.keys() - {f[2] for f in selected if f[4]}:
         raise ValueError('Unknown or hidden form label')
     visible_forms = extra_forms | {(f[1], f[3]) for f in selected if f[4]}
+    # A spelling can label a sense without selecting it. For example,
+    # vervelende is also an ordinary inflection of the adjective vervelend.
+    display_only = {sid: word for sid, (word,) in keyed(base / 'display-only.tsv', 1).items()}
+    owners = {r['sid']: r['lid'] for r in review}
+    if any(readings.get(sid) != word or (owners[sid], word) not in visible_forms
+           for sid, word in display_only.items()):
+        raise ValueError('Display-only reading must also be a visible form')
+    preferred = [(int(lid), form) for lid, form in read_lines(base / 'base-forms.tsv')]
+    base_forms = set(preferred)
+    if len(base_forms) != len(preferred) or not base_forms <= extra_forms:
+        raise ValueError('Invalid or duplicate editorial base form')
     named_readings = {(r['lid'], r['reading']) for r in review}
     searchable = {(r['lid'], r['sid']) for r in review if not r['redirect'] and r['kind'] != 'unresolved'}
     form_senses = {}
@@ -421,6 +467,7 @@ def compile_edition(base, edition, draft):
                 MARKER.search('|'.join([phrase, zh, en, nl, ex, tr]))):
             raise ValueError(f'Invalid expression {eid}')
         expressions.append((edition, lid, eid, phrase, zh, en, nl, sentence(ex), sentence(tr, True)))
+    relations = reviewed_relations(base, edition, rows, searchable)
     out = base / ('draft' if draft else edition)
     out.mkdir(exist_ok=True)
     (out / 'issues.tsv').write_text(''.join('|'.join(map(str, row)) + '\n' for row in issues))
@@ -435,7 +482,8 @@ def compile_edition(base, edition, draft):
                redirects=len(aliases), additions=len(additions), form_senses=len(form_senses),
                withheld=sum(1 for d in decisions if d[2] is None), examples=sum(len(s['examples']) for s in review),
                forms=len(selected), added_forms=len(supplements), corpus=len(corpus),
-               expressions=len(expressions), phrases=len(phrases), inputs=len(texts), issues=len(issues)))
+               expressions=len(expressions), phrases=len(phrases), inputs=len(texts), issues=len(issues),
+               relation_reviews=len(relations), retained=sum(bool(row[-2]) for row in relations)))
     if draft:
         return
     if issues:
@@ -454,12 +502,15 @@ def compile_edition(base, edition, draft):
             ('words(edition,lemma_id,spelling,kind)', words), ('meanings', meanings),
             ('citations', citations.values()),
             ('articles', [(edition, sid, value) for sid, value in articles.items()]),
-            ('readings', [(edition, sid, value) for sid, value in readings.items()]),
+            ('readings(edition,sense_id,spelling,auto_select)',
+             [(edition, sid, value, sid not in display_only) for sid, value in readings.items()]),
             ('decisions', decisions), ('forms', selected),
-            ('form_additions', supplements),
+            ('form_additions(edition,lemma_id,spelling,label_zh,is_base)',
+             [(*row, (row[1], row[2]) in base_forms) for row in supplements]),
             ('form_senses', [(edition, lid, form, sid) for (lid, form), sid in form_senses.items()]),
             ('phrases', phrases.values()),
             ('phrase_glosses', phrase_glosses.values()),
+            ('relation_reviews', relations),
             ('corpus', corpus), ('expressions', expressions),
             ('redirects', [(edition, lid, other, sid) for lid, (other, sid) in aliases.items()])
         ]:
@@ -470,8 +521,9 @@ def compile_edition(base, edition, draft):
         # small pilot can otherwise cause a quadratic nested loop on first load.
         for name in ('words', 'meanings', 'decisions', 'forms', 'form_additions',
                      'corpus', 'expressions', 'redirects', 'citations', 'articles', 'readings',
-                     'form_senses', 'phrases', 'phrase_glosses'):
+                     'form_senses', 'phrases', 'phrase_glosses', 'relation_reviews'):
             print(f'analyze learner.{name};', file=f)
+        print(f"select learner.check_relations('{edition}');", file=f)
         print('commit;', file=f)
     with gzip.open(out / 'inputs.jsonl.gz', 'wt', encoding='utf8') as f:
         for key, text in texts.items():

@@ -2,8 +2,8 @@ openapi: 3.1.0
 info:
   title: Dutch Lexicon Search Service
   version: 0.1.0
-  description: 荷兰语词典后端接口。公网部署尚未完成；Key仅在后端保存。
-  x-contract-revision: '2026-10-23'
+  description: 荷兰语在线词典。查词和联想支持词形、大小写读法与短语。按意思找词返回命中义项和相关义项。
+  x-contract-revision: '2026-12-15'
 paths:
   /health:
     get:
@@ -100,7 +100,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-      description: 精确词头/词形优先，未命中时纠错；不调用云模型。
+      description: 优先匹配词头、词形和搭配。reading 提供具体义项定位。
       tags:
       - 查词
       x-rate-limit:
@@ -176,7 +176,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-      description: 前缀匹配，不足时模糊补足；不调用云模型。
+      description: 按前缀匹配，保留同一词头的不同搭配。
       tags:
       - 查词
       x-rate-limit:
@@ -326,7 +326,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-      description: 四组独立分页；语料例句未经义项消歧；保留来源与审核状态。
+      description: 四组独立分页。词头语料与义项例句分别展示。
       tags:
       - 详情
       x-rate-limit:
@@ -491,7 +491,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-      description: 直接Flash改写后进行v4检索；失败时原文回退，预算不足503；每次可能产生费用。
+      description: 查询改写失败时用原文检索。相关词返回命中义项和来源义项。预算不足时返回 503。
       tags:
       - 查词
       x-rate-limit:
@@ -560,6 +560,11 @@ components:
     LookupCandidate:
       additionalProperties: false
       properties:
+        reading:
+          anyOf:
+          - $ref: '#/components/schemas/Phrase'
+          - type: 'null'
+          default: null
         lemma_id:
           title: Lemma Id
           type: integer
@@ -612,6 +617,44 @@ components:
       - confidence
       title: LookupCandidate
       type: object
+    Phrase:
+      additionalProperties: false
+      properties:
+        spelling:
+          title: Spelling
+          type: string
+        sense_id:
+          title: Sense Id
+          type: integer
+        sense_no:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Sense No
+        auto_select:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Auto Select
+        translation_zh:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Translation Zh
+        translation_en:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Translation En
+      required:
+      - spelling
+      - sense_id
+      title: Phrase
+      type: object
     LookupResponse:
       additionalProperties: false
       properties:
@@ -662,6 +705,14 @@ components:
     CorpusExample:
       additionalProperties: false
       properties:
+        translations:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CorpusTranslation'
+            type: array
+          - type: 'null'
+          default: null
+          title: Translations
         lemma_example_id:
           title: Lemma Example Id
           type: integer
@@ -739,9 +790,47 @@ components:
       - sense_disambiguated
       title: CorpusExamplesPage
       type: object
+    CorpusTranslation:
+      additionalProperties: false
+      properties:
+        edited:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Edited
+        translation_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Translation Id
+        lang:
+          title: Lang
+          type: string
+        translation:
+          title: Translation
+          type: string
+        source_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Source Id
+      required:
+      - translation_id
+      - lang
+      - translation
+      - source_id
+      title: CorpusTranslation
+      type: object
     Example:
       additionalProperties: false
       properties:
+        edited:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Edited
         example_id:
           title: Example Id
           type: integer
@@ -784,12 +873,17 @@ components:
     ExampleTranslation:
       additionalProperties: false
       properties:
+        edited:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Edited
         translation_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Translation Id
-          type: integer
-        example_id:
-          title: Example Id
-          type: integer
         lang:
           title: Lang
           type: string
@@ -801,12 +895,15 @@ components:
           - type: integer
           - type: 'null'
           title: Source Id
+        example_id:
+          title: Example Id
+          type: integer
       required:
       - translation_id
-      - example_id
       - lang
       - translation
       - source_id
+      - example_id
       title: ExampleTranslation
       type: object
     Expression:
@@ -839,8 +936,10 @@ components:
           title: Definition Nl
           type: string
         usage_note:
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Usage Note
-          type: string
         gloss_en:
           title: Gloss En
           type: string
@@ -896,9 +995,25 @@ components:
     Form:
       additionalProperties: false
       properties:
+        alternatives:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/LookupCandidate'
+            type: array
+          - type: 'null'
+          default: null
+          title: Alternatives
         form_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Form Id
-          type: integer
+        sense_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Sense Id
         lemma_pos_entry_id:
           anyOf:
           - type: integer
@@ -928,9 +1043,11 @@ components:
           - type: 'null'
           title: Display Label En
         morph_features:
-          additionalProperties: true
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Morph Features
-          type: object
         is_canonical:
           title: Is Canonical
           type: boolean
@@ -941,10 +1058,12 @@ components:
           title: Needs Review
           type: boolean
         confidence:
-          maximum: 1
-          minimum: 0
+          anyOf:
+          - maximum: 1
+            minimum: 0
+            type: number
+          - type: 'null'
           title: Confidence
-          type: number
         source_id:
           anyOf:
           - type: integer
@@ -1118,8 +1237,10 @@ components:
       additionalProperties: false
       properties:
         lemma_pos_entry_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Lemma Pos Entry Id
-          type: integer
         pos:
           title: Pos
           type: string
@@ -1172,12 +1293,78 @@ components:
       - needs_review
       title: PartOfSpeech
       type: object
+    Reading:
+      additionalProperties: false
+      properties:
+        spelling:
+          title: Spelling
+          type: string
+        sense_id:
+          title: Sense Id
+          type: integer
+        sense_no:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Sense No
+        auto_select:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Auto Select
+      required:
+      - spelling
+      - sense_id
+      title: Reading
+      type: object
     Sense:
       additionalProperties: false
       properties:
         sense_id:
           title: Sense Id
           type: integer
+        source_sense_ids:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          default: null
+          title: Source Sense Ids
+        source_ids:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          default: null
+          title: Source Ids
+        editorial_addition:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Editorial Addition
+        article:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Article
+        display_lemma:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Display Lemma
+        pos_label_zh:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Pos Label Zh
         lemma_pos_entry_id:
           anyOf:
           - type: integer
@@ -1190,6 +1377,7 @@ components:
           title: Pos
         sense_no:
           anyOf:
+          - type: integer
           - type: string
           - type: 'null'
           title: Sense No
@@ -1230,13 +1418,17 @@ components:
           title: Review Status
           type: string
         confidence:
-          maximum: 1
-          minimum: 0
+          anyOf:
+          - maximum: 1
+            minimum: 0
+            type: number
+          - type: 'null'
           title: Confidence
-          type: number
         source_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Source Id
-          type: integer
         translations:
           items:
             $ref: '#/components/schemas/SenseTranslation'
@@ -1278,9 +1470,17 @@ components:
     SenseTranslation:
       additionalProperties: false
       properties:
+        edited:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Edited
         translation_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Translation Id
-          type: integer
         sense_id:
           title: Sense Id
           type: integer
@@ -1303,10 +1503,12 @@ components:
           title: Review Status
           type: string
         confidence:
-          maximum: 1
-          minimum: 0
+          anyOf:
+          - maximum: 1
+            minimum: 0
+            type: number
+          - type: 'null'
           title: Confidence
-          type: number
         source_id:
           anyOf:
           - type: integer
@@ -1327,11 +1529,23 @@ components:
       additionalProperties: false
       properties:
         source_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Source Id
-          type: integer
         source_key:
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Source Key
-          type: string
+        sense_ids:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          default: null
+          title: Sense Ids
         name:
           title: Name
           type: string
@@ -1378,6 +1592,71 @@ components:
     EntryResponse:
       additionalProperties: false
       properties:
+        edition:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Edition
+        entry_kind:
+          anyOf:
+          - enum:
+            - word
+            - proper
+            - abbreviation
+            - symbol
+            - unresolved
+            type: string
+          - type: 'null'
+          default: null
+          title: Entry Kind
+        supplemental:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          title: Supplemental
+        requested_lemma_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Requested Lemma Id
+        readings:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/Reading'
+            type: array
+          - type: 'null'
+          default: null
+          title: Readings
+        alternatives:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/LookupCandidate'
+            type: array
+          - type: 'null'
+          default: null
+          title: Alternatives
+        phrases:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/Phrase'
+            type: array
+          - type: 'null'
+          default: null
+          title: Phrases
+        project_level:
+          anyOf:
+          - enum:
+            - 1
+            - 2
+            - 3
+            - 4
+            type: integer
+          - type: 'null'
+          default: null
+          title: Project Level
         lemma_id:
           title: Lemma Id
           type: integer
@@ -1390,13 +1669,15 @@ components:
           - type: 'null'
           title: Display Lemma
         level:
-          enum:
-          - 1
-          - 2
-          - 3
-          - 4
+          anyOf:
+          - enum:
+            - 1
+            - 2
+            - 3
+            - 4
+            type: integer
+          - type: 'null'
           title: Level
-          type: integer
         cefr_level:
           anyOf:
           - type: string
@@ -1471,6 +1752,18 @@ components:
     SenseExamplesResponse:
       additionalProperties: false
       properties:
+        edition:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Edition
+        requested_sense_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Requested Sense Id
         sense_id:
           title: Sense Id
           type: integer
@@ -1495,12 +1788,46 @@ components:
       - sources
       title: SenseExamplesResponse
       type: object
+    LinkedSense:
+      additionalProperties: false
+      properties:
+        sense_id:
+          title: Sense Id
+          type: integer
+        display_lemma:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Display Lemma
+        definition_nl:
+          title: Definition Nl
+          type: string
+        translation_zh:
+          title: Translation Zh
+          type: string
+        translation_en:
+          title: Translation En
+          type: string
+      required:
+      - sense_id
+      - definition_nl
+      - translation_zh
+      - translation_en
+      title: LinkedSense
+      type: object
     MatchedSense:
       additionalProperties: false
       properties:
         sense_id:
           title: Sense Id
           type: integer
+        display_lemma:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Display Lemma
         definition_nl:
           title: Definition Nl
           type: string
@@ -1563,6 +1890,22 @@ components:
     RelatedResult:
       additionalProperties: false
       properties:
+        matched_sense:
+          anyOf:
+          - $ref: '#/components/schemas/LinkedSense'
+          - type: 'null'
+          default: null
+        level:
+          anyOf:
+          - enum:
+            - 1
+            - 2
+            - 3
+            - 4
+            type: integer
+          - type: 'null'
+          default: null
+          title: Level
         lemma_id:
           title: Lemma Id
           type: integer
@@ -1603,6 +1946,11 @@ components:
     SemanticResult:
       additionalProperties: false
       properties:
+        matched_phrase:
+          anyOf:
+          - $ref: '#/components/schemas/Phrase'
+          - type: 'null'
+          default: null
         lemma_id:
           title: Lemma Id
           type: integer
@@ -1698,4 +2046,6 @@ servers:
   description: 离线响应回放服务，仅支持已录制场景
 - url: http://127.0.0.1:8080
   description: 本地真实后端示例地址，需自行启动
+- url: https://nederlands.com.cn
+  description: 线上查词服务，按 IP 限流
 security: []

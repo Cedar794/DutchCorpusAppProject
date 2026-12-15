@@ -35,6 +35,16 @@ class SearchService:
         result = await self.repository.load_entry(lemma_id, **pagination)
         if result and result.get("edition"):
             result["alternatives"] = self.dictionary.alternatives(result["lemma_id"], result["lemma"])
+            # A spelling can be shared by two inflections even when neither
+            # headword has that spelling. Keep links on the exact form, so a
+            # lookup of e.g. "zat" can also reach the Saturday abbreviation.
+            for form in result["forms"]["items"]:
+                spelling = form["form"]
+                if spelling.casefold() == result["lemma"].casefold():
+                    continue
+                others = self.dictionary.alternatives(result["lemma_id"], spelling)
+                if others:
+                    form["alternatives"] = others
             result["phrases"] = [
                 p.public() for p in getattr(self.repository, "phrases", {}).get(result["lemma_id"], {}).values()
             ]
@@ -51,7 +61,14 @@ class SearchService:
             item.update(form=None, match_type="phrase", reading=collocation.public())
             return item
         written = query.strip()
-        sid = getattr(self.repository, "readings", {}).get((item["lemma_id"], written))
+        readings = getattr(self.repository, "readings", {})
+        sid = readings.get((item["lemma_id"], written))
+        # A sentence-initial capital on a lowercase calendar abbreviation is
+        # harmless. Do not fold ordinary homographs such as Schotten/schotten.
+        if (sid is None and phrase and phrase.endswith(".") and phrase.islower()
+                and written.casefold() == phrase):
+            sid = readings.get((item["lemma_id"], phrase))
+            written = phrase
         if sid is not None:
             item["reading"] = {"spelling": written, "sense_id": sid}
         return item
@@ -124,6 +141,7 @@ class SearchService:
                     "relation_type": item.relation_type,
                     "source_result_lemma_id": item.source_result_lemma_id,
                     "source_result_sense_id": item.source_result_sense_id,
+                    **({"matched_sense": item.matched_sense, "level": item.level} if item.matched_sense else {}),
                     "source": item.source,
                     "score": round(item.score, 6),
                 }

@@ -104,6 +104,12 @@ INFLECTIONS = (
     ('schepte', 'scheppen', '舀'), ('overlegd', 'overleggen', '商量'),
     ('zeefde', 'zeven', '过筛'), ('elfen', 'elf', '精灵'),
     ('overgelegd', 'overleggen', '提交'), ('legde over', 'overleggen', '出示'),
+    ('vrij.', 'vrij', '星期五'), ('Vrij.', 'vrij', '星期五'),
+    ('vr.', 'vrijdag', '星期五'), ('Vr.', 'vrijdag', '星期五'), ('vr', 'vrijdag', '星期五'),
+    ('feb.', 'februari', '二月'), ('Sept.', 'september', '九月'),
+    ('bijtte', 'bijten', '冰'), ('Joh.', 'joh', '约翰'), ('richard', 'Richard', '富人'),
+    ('overgeladen', 'overladen', '转装'), ('laadden over', 'overladen', '转运'),
+    ('a.s.', 'aanstaande', '即将'), ('aanstaand', 'aanstaande', '即将'),
 )
 MULTI = {
     'vier': 'vieren', 'vieren': 'vier', 'data': 'datum', 'deel': 'delen',
@@ -112,6 +118,7 @@ MULTI = {
 }
 SAME_SPELLING = {
     'beslissen': 'beslist', 'benadrukken': 'benadrukt', 'bereiden': 'bereid',
+    'bevatten': 'bevat', 'bewegen': 'bewogen',
 }
 COLLOCATIONS = (
     ('om de', 'om', '每隔'), ('om de dag', 'om', '每隔'),
@@ -121,6 +128,17 @@ COLLOCATIONS = (
     ('in dit opzicht', 'opzicht', '方面'), ('geen hout snijden', 'snijden', '说不通'),
     ('plat praten', 'plat', '口音'), ('erin slagen', 'slagen', '成功'),
     ('om de trein te halen', 'om', '为了'), ('om de andere dag', 'om', '每隔'),
+    ('dank je wel', 'dankjewel', '谢谢你'), ('dank u wel', 'dankuwel', '谢谢您'),
+    ('dank jullie wel', 'dankjulliewel', '谢谢你们'), ('tot ziens', 'ziens', '再见'),
+    ('graag gedaan', 'graag', '乐意'), ('op tijd', 'tijd', '时刻'),
+    ('goede morgen', 'morgen', '早晨'), ('te laat', 'laat', '很晚'),
+    ('voordat er iets gebeurt', 'voordat', '之前'), ('over drie dagen', 'over', '之后'),
+    ('binnen drie dagen', 'binnen', '时间内'), ('ergens achter komen', 'erachter komen', '发现'),
+    ('in de weer zijn', 'weer', '忙碌'), ('aanstaande vrijdag', 'aanstaande', '即将'),
+    ('het vervelende', 'vervelend', '麻烦'), ('op de kleintjes letten', 'kleintje', '小额'),
+    ('ik ben het zat', 'zat', '受够'), ('tijd zat', 'zat', '足够'),
+    ('wees voorzichtig', 'zijn', '状态'), ('baden in het zweet', 'baden', '浸在'),
+    ('met een gerust geweten', 'geweten', '良心'), ('voer voor discussie', 'voer', '讨论'),
 )
 
 
@@ -150,8 +168,9 @@ async def verify_usage(service):
             check(any(s['source_type'] == 'reference' for s in entry['sources']), word, 'references')
         if word in SAME_SPELLING:
             forms = [f for f in entry['forms']['items'] if f['form'] == SAME_SPELLING[word]]
+            tense = '过去式复数' if word == 'bewegen' else '现在时'
             check(len(forms) == 1 and all(t in forms[0]['display_label_zh']
-                                          for t in ('现在时', '过去分词')), word, 'combined roles')
+                                          for t in (tense, '过去分词')), word, 'combined roles')
         if word in ('men', 'data'):
             check(all(f['form'] == word for f in entry['forms']['items']), word, 'unrelated forms')
         if word in ('vier', 'waarschijnlijk', 'data'):
@@ -176,6 +195,19 @@ async def verify_usage(service):
     name = await service.entry(4797)
     check(any(s['display_lemma'] == 'jan.' and s['pos'] == 'ABBR' and '一月' in s['translation_zh']
               for s in name['senses']['items']), 'Jan', 'month abbreviation on the name')
+    # The dictionary also has a standalone Monday abbreviation. Its exact
+    # headword takes priority over the same surface form of maandag.
+    for query in ('ma.', 'Ma.'):
+        match = (await service.lookup(query))['best_match']
+        check(match and match['lemma'] == 'ma.', query, 'standalone abbreviation')
+        abbreviation = await service.entry(match['lemma_id'])
+        senses = abbreviation['senses']['items']
+        check(len(senses) == 1 and senses[0]['pos'] == 'ABBR'
+              and '星期一' in senses[0]['translation_zh'], query, 'weekday abbreviation')
+        target = next((a for a in abbreviation['alternatives'] if a['lemma'] == 'maandag'), None)
+        check(target, query, 'weekday link')
+        monday = await service.entry(target['lemma_id'])
+        check('星期一' in monday['senses']['items'][0]['translation_zh'], query, 'weekday meaning')
     for spelling, expected, term in INFLECTIONS:
         match = (await service.lookup(spelling))['best_match']
         check(match and match['lemma'] == expected and 'reading' in match, spelling, 'case or form')
@@ -183,6 +215,34 @@ async def verify_usage(service):
         sid = match['reading']['sense_id']
         check(any(s['sense_id'] == sid and term in s['translation_zh']
                   for s in entry['senses']['items']), spelling, 'wrong linked sense')
+    shared = [('aanstaand', 'aanstaande', 'aanstaan')]
+    # The unqualified query should not jump straight to the specialised use.
+    for lid, spelling, sid in ((1434,'vervelende',5361), (2225,'kleintjes',40813),
+                               (4971,'primitieve',37979), (1645,'kastje',28137)):
+        hit = (await service.lookup(spelling))['best_match']
+        check(hit and (hit.get('reading') or {}).get('sense_id') != sid, spelling, 'forced sense')
+        entry = await service.entry(lid)
+        check(any(r['sense_id'] == sid and r.get('auto_select') is False
+                  for r in entry['readings']), spelling, 'display-only reading')
+    separate = {
+        'zat': ('受够', {'zitten', 'zaterdag'}), 'geweten': ('良心', {'weten', 'wijten'}),
+        'baden': ('洗澡', {'bidden', 'bad'}), 'zagen': ('锯', {'zien', 'zaag'}),
+        'voer': ('饲料', {'voeren', 'varen'}), 'wees': ('孤儿', {'zijn', 'wijzen'}),
+        'bekende': ('熟人', {'bekend', 'bekennen'}),
+    }
+    for spelling, (meaning, others) in separate.items():
+        match = (await service.lookup(spelling))['best_match']
+        check(match and match['lemma'] == spelling, spelling, 'standalone headword')
+        entry = await service.entry(match['lemma_id'])
+        check(meaning in entry['senses']['items'][0]['translation_zh'], spelling, 'primary sense')
+        check(others <= {a['lemma'] for a in entry['alternatives']}, spelling, 'missing alternatives')
+    for spelling, expected, other in shared:
+        match = (await service.lookup(spelling))['best_match']
+        check(match and match['lemma'] == expected, spelling, 'primary form interpretation')
+        entry = await service.entry(match['lemma_id'])
+        form = next((f for f in entry['forms']['items'] if f['form'] == spelling), None)
+        check(form and other in {a['lemma'] for a in form.get('alternatives', [])},
+              spelling, 'shared spelling link')
     for spelling, target in MULTI.items():
         match = (await service.lookup(spelling))['best_match']
         check(match and match['lemma'] == spelling, spelling, 'headword priority')
@@ -201,5 +261,5 @@ async def verify_usage(service):
     check(written[0] == 'om de' and 'om de dag' in written and 'om de tien minuten' in written
           and len(set(written)) == len(written) and all(p.startswith('om de') for p in written),
           'om de', 'suggestions')
-    return {'usage_cases': len(tested), 'linked_forms': len(INFLECTIONS), 'month_routes': 2,
-            'alternative_links': len(MULTI), 'usage_phrases': len(COLLOCATIONS)}
+    return {'usage_cases': len(tested), 'linked_forms': len(INFLECTIONS), 'month_routes': 2, 'weekday_routes': 2,
+            'alternative_links': len(MULTI), 'shared_form_cases': len(shared) + len(separate), 'usage_phrases': len(COLLOCATIONS)}

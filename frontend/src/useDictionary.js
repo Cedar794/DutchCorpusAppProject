@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { loadMatchedEntry, mergeSources, revealMatch } from "./entryMatch";
 
 export const modes = {
   lookup: {
@@ -171,6 +172,14 @@ export function useDictionary() {
       history[replace ? "replaceState" : "pushState"](null, "", hash);
     updateView(v);
   }
+  function readEntry(id, signal, senseId, spelling) {
+    return loadMatchedEntry((offset, limit, formOffset = 0) => {
+      const query = new URLSearchParams({ sense_limit: limit, example_limit: 3 });
+      if (offset) query.set("sense_offset", offset);
+      if (formOffset) query.set("form_offset", formOffset);
+      return request(`/entries/${id}?${query}`, { signal });
+    }, senseId, spelling);
+  }
   async function openEntry(
     id,
     q = "",
@@ -183,23 +192,14 @@ export function useDictionary() {
     updateMode(kind);
     updateQuery(q);
     await action(async (signal) => {
-      const data = await request(
-        `/entries/${id}?sense_limit=${senseId ? 50 : 10}&example_limit=3`,
-        { signal },
-      );
+      const spelling = phrase || (kind === "lookup" ? q.trim() : null);
+      const { data, match } = await readEntry(id, signal, senseId, spelling);
       if (signal.aborted) return;
       const term = q || data.lemma;
       updateQuery(term);
-      const phraseText = phrase || (kind === "lookup" && term.trim());
-      const collocation = data.phrases?.find((x) =>
-        x.spelling === phraseText && (!senseId || x.sense_id === senseId));
-      const selectedId = senseId || collocation?.sense_id || (kind === "lookup" &&
-        (data.readings?.find((x) => x.spelling === term.trim())?.sense_id ||
-          data.forms?.items?.find((x) => x.form === term.trim())?.sense_id));
-      const matched = data.senses.items.find((s) => s.sense_id === selectedId);
       save(
-        { kind: "entry", data, q: term, mode: kind, back, matchedId: matched?.sense_id, collocation },
-        entryHash(id, term, kind, matched?.sense_id, collocation?.spelling),
+        { kind: "entry", data, q: term, mode: kind, back, match },
+        entryHash(id, term, kind, match?.senseId, match?.collocation?.spelling),
         replace,
       );
       window.scrollTo(0, 0);
@@ -233,15 +233,14 @@ export function useDictionary() {
       if (signal.aborted) return;
       if (kind === "lookup" && data.best_match) {
         const matchedId = data.best_match.reading?.sense_id;
-        const collocation = data.best_match.match_type === "phrase" ? data.best_match.reading : null;
-        const entry = await request(
-          `/entries/${data.best_match.lemma_id}?sense_limit=${matchedId ? 50 : 10}&example_limit=3`,
-          { signal },
+        const spelling = data.best_match.match_type === "phrase" ? data.best_match.reading?.spelling : null;
+        const { data: entry, match } = await readEntry(
+          data.best_match.lemma_id, signal, matchedId, spelling || q,
         );
         if (signal.aborted) return;
         save(
-          { kind: "entry", data: entry, q, mode: kind, back: null, matchedId, collocation },
-          entryHash(entry.lemma_id, q, kind, matchedId, collocation?.spelling),
+          { kind: "entry", data: entry, q, mode: kind, back: null, match },
+          entryHash(entry.lemma_id, q, kind, match?.senseId, match?.collocation?.spelling),
         );
       } else
         save(
@@ -381,13 +380,7 @@ export function useDictionary() {
             },
           }
         : { ...v.data, [group]: merged };
-      if (data.sources) {
-        d.sources = Array.from(new Map(
-          [...(v.data.sources || []), ...data.sources].map((s) => [
-            s.source_id ?? s.url ?? s.name, s,
-          ]),
-        ).values());
-      }
+      if (data.sources) d.sources = mergeSources(v.data.sources, data.sources);
       save({ ...v, data: d }, location.hash, true);
     });
   }
@@ -450,10 +443,12 @@ export function useDictionary() {
         .getElementById("suggestion-" + selected)
         ?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  const match = view?.match;
   useEffect(() => {
-    if (view?.matchedId)
-      document.getElementById("sense-" + view.matchedId)?.scrollIntoView({ block: "center" });
-  }, [view?.matchedId]);
+    if (!match) return;
+    const section = document.getElementById("sense-" + match.senseId);
+    revealMatch(section, window.visualViewport?.height ?? window.innerHeight);
+  }, [match]);
   return {
     mode,
     query,

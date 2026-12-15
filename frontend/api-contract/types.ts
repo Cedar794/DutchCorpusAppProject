@@ -1,6 +1,7 @@
 // Generated from openapi.json. IDs are JSON integers; current IDs fit JavaScript safe integers.
 
 export interface CorpusExample {
+  translations?: Array<CorpusTranslation> | null;
   lemma_example_id: number;
   lemma_pos_entry_id: number | null;
   form_id: number | null;
@@ -19,11 +20,27 @@ export interface CorpusExamplesPage {
   sense_disambiguated: false;
 }
 
+export interface CorpusTranslation {
+  edited?: boolean | null;
+  translation_id: number | null;
+  lang: string;
+  translation: string;
+  source_id: number | null;
+}
+
 export interface EntryResponse {
+  edition?: string | null;
+  entry_kind?: "word" | "proper" | "abbreviation" | "symbol" | "unresolved" | null;
+  supplemental?: boolean | null;
+  requested_lemma_id?: number | null;
+  readings?: Array<Reading> | null;
+  alternatives?: Array<LookupCandidate> | null;
+  phrases?: Array<Phrase> | null;
+  project_level?: 1 | 2 | 3 | 4 | null;
   lemma_id: number;
   lemma: string;
   display_lemma: string | null;
-  level: 1 | 2 | 3 | 4;
+  level: 1 | 2 | 3 | 4 | null;
   cefr_level: string | null;
   is_academic: boolean;
   word_family: string | null;
@@ -45,6 +62,7 @@ export interface ErrorResponse {
 }
 
 export interface Example {
+  edited?: boolean | null;
   example_id: number;
   sense_id: number;
   ex_nl: string;
@@ -55,11 +73,12 @@ export interface Example {
 }
 
 export interface ExampleTranslation {
-  translation_id: number;
-  example_id: number;
+  edited?: boolean | null;
+  translation_id: number | null;
   lang: string;
   translation: string;
   source_id: number | null;
+  example_id: number;
 }
 
 export interface Expression {
@@ -70,7 +89,7 @@ export interface Expression {
   expression_type: string;
   expression_nl: string;
   definition_nl: string;
-  usage_note: string;
+  usage_note: string | null;
   gloss_en: string;
   explanation_en: string;
   gloss_zh: string;
@@ -83,18 +102,20 @@ export interface Expression {
 }
 
 export interface Form {
-  form_id: number;
+  alternatives?: Array<LookupCandidate> | null;
+  form_id: number | null;
+  sense_id?: number | null;
   lemma_pos_entry_id: number | null;
   form: string;
   form_type: string | null;
   app_form_role: string | null;
   display_label_zh: string | null;
   display_label_en: string | null;
-  morph_features: Record<string, unknown>;
+  morph_features: Record<string, unknown> | null;
   is_canonical: boolean;
   is_observed: boolean;
   needs_review: boolean;
-  confidence: number;
+  confidence: number | null;
   source_id: number | null;
 }
 
@@ -106,7 +127,16 @@ export interface HealthResponse {
   status: "ok";
 }
 
+export interface LinkedSense {
+  sense_id: number;
+  display_lemma?: string | null;
+  definition_nl: string;
+  translation_zh: string;
+  translation_en: string;
+}
+
 export interface LookupCandidate {
+  reading?: Phrase | null;
   lemma_id: number;
   entry_url: string;
   lemma: string;
@@ -127,6 +157,7 @@ export interface LookupResponse {
 
 export interface MatchedSense {
   sense_id: number;
+  display_lemma?: string | null;
   definition_nl: string;
   translation_zh: string;
   translation_en: string;
@@ -170,7 +201,7 @@ export interface Page_Sense_ {
 }
 
 export interface PartOfSpeech {
-  lemma_pos_entry_id: number;
+  lemma_pos_entry_id: number | null;
   pos: string;
   app_pos: string | null;
   label_zh: string | null;
@@ -182,6 +213,15 @@ export interface PartOfSpeech {
   needs_review: boolean;
 }
 
+export interface Phrase {
+  spelling: string;
+  sense_id: number;
+  sense_no?: number | null;
+  auto_select?: boolean | null;
+  translation_zh?: string | null;
+  translation_en?: string | null;
+}
+
 export interface QueryRewrite {
   query: string;
   status: "rewritten" | "unchanged" | "disabled" | "unconfigured" | "timeout" | "provider_error" | "circuit_open" | "busy" | "budget_unavailable" | "invalid_or_unavailable" | "constraint_fallback";
@@ -189,7 +229,16 @@ export interface QueryRewrite {
   prompt_version: string | null;
 }
 
+export interface Reading {
+  spelling: string;
+  sense_id: number;
+  sense_no?: number | null;
+  auto_select?: boolean | null;
+}
+
 export interface RelatedResult {
+  matched_sense?: LinkedSense | null;
+  level?: 1 | 2 | 3 | 4 | null;
   lemma_id: number;
   lemma: string;
   entry_url: string;
@@ -209,6 +258,7 @@ export interface SemanticResponse {
 }
 
 export interface SemanticResult {
+  matched_phrase?: Phrase | null;
   lemma_id: number;
   entry_url: string;
   lemma: string;
@@ -226,9 +276,15 @@ export interface SemanticSearchRequest {
 
 export interface Sense {
   sense_id: number;
+  source_sense_ids?: Array<number> | null;
+  source_ids?: Array<number> | null;
+  editorial_addition?: boolean | null;
+  article?: string | null;
+  display_lemma?: string | null;
+  pos_label_zh?: string | null;
   lemma_pos_entry_id: number | null;
   pos: string | null;
-  sense_no: string | null;
+  sense_no: number | string | null;
   definition_nl: string;
   usage_note: string | null;
   domain: string | null;
@@ -237,8 +293,8 @@ export interface Sense {
   is_core: boolean;
   app_sense_order: number | null;
   review_status: "accepted" | "needs_review" | "unreviewed";
-  confidence: number;
-  source_id: number;
+  confidence: number | null;
+  source_id: number | null;
   translations: Array<SenseTranslation>;
   translation_zh: string;
   translation_en: string;
@@ -247,6 +303,8 @@ export interface Sense {
 }
 
 export interface SenseExamplesResponse {
+  edition?: string | null;
+  requested_sense_id?: number | null;
   sense_id: number;
   lemma_id: number;
   entry_url: string;
@@ -255,19 +313,21 @@ export interface SenseExamplesResponse {
 }
 
 export interface SenseTranslation {
-  translation_id: number;
+  edited?: boolean | null;
+  translation_id: number | null;
   sense_id: number;
   lang: string;
   gloss: string;
   explanation: string | null;
   review_status: "accepted" | "needs_review" | "unreviewed";
-  confidence: number;
+  confidence: number | null;
   source_id: number | null;
 }
 
 export interface Source {
-  source_id: number;
-  source_key: string;
+  source_id: number | null;
+  source_key: string | null;
+  sense_ids?: Array<number> | null;
   name: string;
   source_type: string;
   url: string | null;

@@ -18,6 +18,8 @@ _LANGUAGE_LABEL = re.compile(r"[（(](?:英语|英文|法语|德语|西班牙语
 _HAN_CHAR = re.compile(r"[\u3400-\u9fff]")
 _CATEGORY_END = re.compile(r"的(?:工具|动物|人|东西|地方|器具|动词|名词|形容词)$")
 _WORD = re.compile(r"[^\W\d_\u3400-\u9fff]+")
+_TIME_NUMERAL = re.compile(r"(?<![\d.,+-])(10|[1-9])\s*(?=(?:天|日|周|个星期|分钟|小时)(?:以?后|之?[内后]|一次|$))")
+_DIGITS_ZH = "零一二三四五六七八九十"
 _GENERIC = frozenset("about animal being could iemand iets mensen person small something "
                      "their there these thing which whose wordt worden where".split())
 
@@ -45,7 +47,10 @@ class PhraseGloss:
 def phrase_key(value: str) -> str:
     # A stressed numeral and the unstressed spelling occur in descriptions
     # of time intervals. Preserve other accents and punctuation in the lookup.
-    return re.sub(r"\béén\b", "een", gloss_key(value).replace("’", "'"))
+    key = re.sub(r"\béén\b", "een", gloss_key(value).replace("’", "'"))
+    # Only match whole time quantities in the curated phrase index. Never
+    # turn 13 days into 3 days or discard a qualifier such as "within".
+    return _TIME_NUMERAL.sub(lambda m: _DIGITS_ZH[int(m[1])], key)
 
 
 def build_phrase_index(phrases) -> dict[str, dict[int, PhraseGloss]]:

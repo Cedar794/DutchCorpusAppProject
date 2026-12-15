@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from lexicon_search.db import Database, vector_literal
-from lexicon_search.entry_details import EntryReader
+from lexicon_search.entry_details import EntryReader, public_text
 from lexicon_search.learner import LearnerReader
 from lexicon_search.meaning_match import PhraseGloss, build_gloss_index, build_phrase_index
 from lexicon_search.normalization import normalize_query
@@ -143,7 +143,10 @@ class SearchRepository:
                 left join public.form_corpus_stats t on t.form_id=v.form_id
                 where v.edition=$1 and f.is_active
                 union all
-                select null::bigint,lemma_id,spelling,true,false,0 from learner.form_additions
+                -- An explicitly reviewed base adjective (e.g. aanstaand)
+                -- merits the same ranking bonus as a canonical spelling.
+                select null::bigint,lemma_id,spelling,true,is_base,0
+                from learner.form_additions
                 where edition=$1
             """, edition)
             if r["lemma_id"] in words
@@ -161,7 +164,7 @@ class SearchRepository:
         for r in await connection.fetch("""
             select m.lemma_id,r.spelling,m.sense_id
             from learner.readings r join learner.meanings m using (edition,sense_id)
-            where m.edition=$1 order by m.ordinal
+            where m.edition=$1 and r.auto_select order by m.ordinal
         """, edition):
             word = words.get(r["lemma_id"])
             if not word or not word.recommend or word.lemma == r["spelling"]:
@@ -287,7 +290,7 @@ class SearchRepository:
                         from public.forms f join learner.forms v on v.form_id=f.id
                         where v.edition=$3 and v.visible and f.is_active and lower(v.spelling) % $1
                         union all
-                        select lemma_id,null::bigint,spelling,false,'form_fuzzy',similarity(lower(spelling),$1)
+                        select lemma_id,null::bigint,spelling,is_base,'form_fuzzy',similarity(lower(spelling),$1)
                         from learner.form_additions where edition=$3 and lower(spelling) % $1
                     )
                     select * from (
@@ -405,9 +408,50 @@ class SearchRepository:
         if not lemma_ids and not sense_ids:
             return []
         async with self.database.acquire() as connection:
-            # A displayed sense may represent several corpus senses. Resolve both
-            # ends before exposing a relation, omitting any withheld target.
-            common = """
+            if self.edition:
+                # Never expand a learner hit by the headword alone. Even a
+                # word-family link can be misleading for a different homonym.
+                rows = await connection.fetch("""
+                    select distinct on (r.from_sense_id, r.to_sense_id, r.source, r.relation_type)
+                           t.lemma_id, f.lemma_id source_lemma_id, r.from_sense_id, r.to_sense_id,
+                           r.source, r.relation_type, r.confidence::double precision score,
+                           t.zh, t.en, t.definition_nl, w.spelling display_lemma
+                    from learner.relation_reviews r
+                    join learner.meanings f on f.edition=r.edition and f.sense_id=r.from_sense_id
+                    join learner.meanings t on t.edition=r.edition and t.sense_id=r.to_sense_id
+                    join learner.words fw on fw.edition=f.edition and fw.lemma_id=f.lemma_id
+                    join learner.words tw on tw.edition=t.edition and tw.lemma_id=t.lemma_id
+                    left join learner.readings w on w.edition=t.edition and w.sense_id=t.sense_id
+                    left join public.lemmas fl on fl.id=fw.source_lemma_id
+                    left join public.lemmas tl on tl.id=tw.source_lemma_id
+                    left join public.senses fs on fs.id=f.sense_id and fs.lemma_id=f.lemma_id
+                    left join public.senses ts on ts.id=t.sense_id and ts.lemma_id=t.lemma_id
+                    where r.edition=$1 and r.relation_type is not null
+                      and f.lemma_id=any($2::bigint[]) and r.from_sense_id=any($3::bigint[])
+                      and f.text_hash is not null and t.text_hash is not null and f.lemma_id<>t.lemma_id
+                      and (fw.source_lemma_id is null or fl.review_status='accepted')
+                      and (tw.source_lemma_id is null or tl.review_status='accepted')
+                      and (f.sense_id>=1000000000 or (fs.review_status<>'rejected'
+                           and fs.merged_into_sense_id is null))
+                      and (t.sense_id>=1000000000 or (ts.review_status<>'rejected'
+                           and ts.merged_into_sense_id is null))
+                    order by r.from_sense_id,r.to_sense_id,r.source,r.relation_type,r.confidence desc
+                """, self.edition, lemma_ids, sense_ids)
+                return [
+                    RelatedResult(
+                        lemma_id=r["lemma_id"], lemma=self.words[r["lemma_id"]].lemma,
+                        relation_type=r["relation_type"], source_result_lemma_id=r["source_lemma_id"],
+                        source_result_sense_id=r["from_sense_id"], source=r["source"], score=r["score"],
+                        level=self.words[r["lemma_id"]].level,
+                        matched_sense={
+                            "sense_id": r["to_sense_id"], "definition_nl": public_text(r["definition_nl"]),
+                            "translation_zh": public_text(r["zh"]), "translation_en": public_text(r["en"]),
+                            **({"display_lemma": r["display_lemma"]} if r["display_lemma"] else {}),
+                        },
+                    )
+                    for r in rows if r["lemma_id"] in self.words and self.words[r["lemma_id"]].recommend
+                ]
+            rows = await connection.fetch("""
                 select
                   lr.lemma_id_to as lemma_id,
                   l.lemma,
@@ -420,24 +464,6 @@ class SearchRepository:
                 join public.lemmas l on l.id = lr.lemma_id_to
                 where lr.lemma_id_from = any($1::bigint[]) and l.review_status='accepted'
                 union all
-            """
-            if self.edition:
-                rows = await connection.fetch(common + """
-                    select target.lemma_id, l.lemma, sr.relation_type,
-                           source.lemma_id, d.sense_id, 'sense_relations', sr.confidence::double precision
-                    from learner.decisions d join public.sense_relations sr on sr.sense_id_from=d.source_sense_id
-                    join learner.decisions t on t.edition=d.edition and t.source_sense_id=sr.sense_id_to
-                    join public.senses source on source.id=sr.sense_id_from
-                    join public.senses target on target.id=sr.sense_id_to
-                    join public.senses canonical on canonical.id=t.sense_id
-                    join public.lemmas l on l.id=target.lemma_id
-                    where d.edition=$3 and d.sense_id=any($2::bigint[]) and l.review_status='accepted'
-                      and source.review_status<>'rejected' and source.merged_into_sense_id is null
-                      and target.review_status<>'rejected' and target.merged_into_sense_id is null
-                      and canonical.review_status<>'rejected' and canonical.merged_into_sense_id is null
-                """, lemma_ids, sense_ids, self.edition)
-            else:
-                rows = await connection.fetch(common + """
                 select
                   target.lemma_id as lemma_id,
                   l.lemma,
@@ -454,21 +480,15 @@ class SearchRepository:
                   and sr.sense_id_to is not null
                   and source.review_status <> 'rejected'
                   and target.review_status <> 'rejected' and l.review_status='accepted'
-                """, lemma_ids, sense_ids)
+            """, lemma_ids, sense_ids)
         return [
             RelatedResult(
-                lemma_id=int(row["lemma_id"]),
-                lemma=self.words[row["lemma_id"]].lemma if self.edition else row["lemma"],
-                relation_type=row["relation_type"],
+                lemma_id=int(row["lemma_id"]), lemma=row["lemma"], relation_type=row["relation_type"],
                 source_result_lemma_id=int(row["source_result_lemma_id"]),
-                source_result_sense_id=None
-                if row["source_result_sense_id"] is None
-                else int(row["source_result_sense_id"]),
-                source=row["source"],
+                source_result_sense_id=row["source_result_sense_id"], source=row["source"],
                 score=float(row["score"] or 0.0),
             )
             for row in rows
-            if not self.edition or (row["lemma_id"] in self.words and self.words[row["lemma_id"]].recommend)
         ]
 
     async def load_senses_for_embedding(self, limit=None) -> list["SenseEmbeddingInput"]:

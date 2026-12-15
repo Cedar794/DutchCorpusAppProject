@@ -21,9 +21,13 @@ from lexicon_search.dictionary import DictionaryIndex
 from lexicon_search.meaning_match import phrase_key
 from lexicon_search.repositories import SearchRepository
 from lexicon_search.service import SearchService
+from scripts.frontend_api_contracts import (
+    EntryResponse, LookupResponse, SenseExamplesResponse, SuggestResponse,
+)
 
 CHINESE = re.compile(r"[\u3400-\u9fff]")
 DEBRIS = re.compile(
+    r"woordenboek vermeldt (?:ook )?(?:deze betekenis|dit gebruik)|historische benaming voor een hoeveelheid|"
     r"#aigc|\[\d+\]|,,|(?:on)?overgankelijk|inergatief|ditransitief|\bgeen meervoud\b|"
     r"\b(?:synset|wordnet)\b|this is used to mean|this means to sense|or be in that state|"
     r"表示.{0,40}这一用法|表示词义|这个动作或状态|或处于该状态", re.I)
@@ -43,6 +47,7 @@ def check_example(example, item):
 
 def check_entry(entry, word, edition):
     lid = word.lemma_id
+    EntryResponse.model_validate(entry, strict=True)
     require(entry and entry['lemma_id'] == lid and entry['lemma'] == word.lemma, lid)
     require(entry['level'] == word.level and entry['edition'] == edition, lid)
     senses = entry['senses']['items']
@@ -60,7 +65,7 @@ def check_entry(entry, word, edition):
     for ref in refs:
         require(ref['name'] and ref['url'].startswith('https://') and set(ref['sense_ids']) <= ids,
                 ('reference',lid))
-    require(entry['readings'] == [
+    require([{k: v for k, v in reading.items() if k != 'auto_select'} for reading in entry['readings']] == [
         {'sense_id': s['sense_id'], 'sense_no': s['sense_no'], 'spelling': s['display_lemma']}
         for s in senses if s['display_lemma']], ('readings',lid))
     for part in entry['parts_of_speech']:
@@ -102,6 +107,81 @@ def check_entry(entry, word, edition):
         require(x['sense_id'] in {s['sense_id'] for s in senses}
                 and CHINESE.search(x['explanation_zh']) and CHINESE.search(x['example_zh']), lid)
     require(all(w['lemma_id'] != lid for w in entry['alternatives']), lid)
+
+
+async def verify_relations(db, repo):
+    """Compare every reviewed edge to the exact payload delivered by the search repository."""
+    async with db.acquire() as c:
+        counts = await c.fetchrow("""
+            select count(*) reviews, count(*) filter (where relation_type is null) withheld,
+                   (select count(*) from public.sense_relations)
+                   + (select count(*) from public.lemma_relations) raw_count
+              from learner.relation_reviews where edition=$1
+        """, repo.edition)
+        require(counts['reviews'] == counts['raw_count'] > 0, 'missing relation reviews')
+        rows = await c.fetch("""
+            select r.source, r.relation_type, r.from_sense_id, r.to_sense_id,
+                   f.lemma_id src, t.lemma_id dst, t.zh, t.en, t.definition_nl, w.spelling,
+                   max(r.confidence)::double precision confidence
+              from learner.relation_reviews r
+              join learner.meanings f on f.edition=r.edition and f.sense_id=r.from_sense_id
+              join learner.meanings t on t.edition=r.edition and t.sense_id=r.to_sense_id
+              left join learner.readings w on w.edition=t.edition and w.sense_id=t.sense_id
+              where r.edition=$1 and r.relation_type is not null
+              group by 1,2,3,4,5,6,7,8,9,10
+        """, repo.edition)
+    expected = {}
+    owners = {}
+    for r in rows:
+        a, b = r['from_sense_id'], r['to_sense_id']
+        require(r['src'] != r['dst'] and a != b, ('self relation', a, b))
+        owners[a] = r['src']
+        key = (a, b, r['source'], r['relation_type'])
+        require(key not in expected, ('duplicate relation', key))
+        expected[key] = r
+    require(expected and not any({a,b} == {2879,44104} for a,b,_,_ in expected), 'electronic base / baseball')
+    require((1504,16099,'sense_relations','same_synset') in expected, 'emphasise / underline')
+    for a,b,source,kind in expected:
+        if source == 'sense_relations':
+            require((b,a,source,kind) in expected, ('asymmetric',a,b))
+    # Every source with an edge must be isolated from other senses on that word.
+    # Repeat the query in batches so we also cover graph fan-out and deduplication.
+    seen = set()
+    sources = sorted(owners)
+    for start in range(0, len(sources), 250):
+        batch = sources[start:start+250]
+        matches = await repo.load_related_results(list({owners[s] for s in batch}), batch)
+        for item in matches:
+            sense = item.matched_sense
+            a = item.source_result_sense_id
+            require(sense and a in batch, ('unmatched relation',a))
+            key = a, sense['sense_id'], item.source, item.relation_type
+            require(key in expected and key not in seen, ('unexpected relation', key))
+            row = expected[key]
+            word = repo.words[row['dst']]
+            require(item.source_result_lemma_id == row['src'] and item.lemma_id == row['dst']
+                    and item.lemma == word.lemma and item.level == word.level
+                    and sense['translation_zh'] == row['zh'] and sense['translation_en'] == row['en']
+                    and sense['definition_nl'] == row['definition_nl']
+                    and sense.get('display_lemma') == row['spelling']
+                    and abs(item.score - row['confidence']) < 1e-8, ('related payload',key))
+            seen.add(key)
+    require(seen == expected.keys(), ('missing relations',len(expected.keys()-seen)))
+    for sid in (1504,16099,2879,44104,4573,32197,2021,360):
+        lid = await _sense_owner(db, repo.edition, sid)
+        require(lid in repo.words, ('no source', sid))
+        matches = await repo.load_related_results([lid], [sid])
+        require({(m.matched_sense['sense_id'], m.relation_type) for m in matches} ==
+                {(b,t) for a,b,_,t in expected if a == sid}, ('leaked meaning', sid))
+        require(not await repo.load_related_results([lid], []), ('lemma-only relation', lid))
+    return {'relation_reviews':counts['reviews'], 'withheld_relations':counts['withheld'],
+            'unique_directed_links': len(seen), 'linked_meanings': len(sources)}
+
+
+async def _sense_owner(db, edition, sid):
+    async with db.acquire() as c:
+        return await c.fetchval('select lemma_id from learner.meanings where edition=$1 and sense_id=$2',
+                                edition, sid)
 
 
 async def validate(db, options):
@@ -152,11 +232,14 @@ async def validate(db, options):
     if options.usage:
         from scripts.learner_usage_cases import verify_usage
         report.update(await verify_usage(service))
+        report.update(await verify_relations(db, repo))
+        print('relations', report['relation_reviews'], report['unique_directed_links'], flush=True)
         print('usage', report['usage_cases'], report['linked_forms'], report['alternative_links'], flush=True)
     references = {}
     for i, word in enumerate(words):
         lid = word.lemma_id
         result = await service.lookup(word.lemma)
+        LookupResponse.model_validate(result, strict=True)
         require((result['best_match'] or {}).get('lemma_id') == lid, ('lookup',lid))
         if not word.recommend:
             require(not any(item.lemma.lemma_id == lid for item in index.suggest(word.lemma)), ('unresolved',lid))
@@ -165,6 +248,13 @@ async def validate(db, options):
         check_entry(entry, word, edition)
         report['supplemental'] += int(entry['supplemental'])
         report['readings'] += len(entry['readings'])
+        for reading in entry['readings']:
+            if reading.get('auto_select') is False:
+                spelling = reading['spelling']
+                require((lid, spelling) not in repo.readings, ('forced reading',lid,spelling))
+                require(any(f['form'] == spelling for f in entry['forms']['items']),
+                        ('missing inflection',lid,spelling))
+                report['display_only'] += 1
         ids = {s['sense_id'] for s in entry['senses']['items']}
         for phrase in entry['phrases']:
             spelling = phrase['spelling']
@@ -180,6 +270,12 @@ async def validate(db, options):
                 require(match.public() == phrase, ('wrong phrase gloss', spelling, lid))
         for form in entry['forms']['items']:
             sid = form.get('sense_id')
+            others = form.get('alternatives', [])
+            require(len({o['lemma_id'] for o in others}) == len(others)
+                    and all(o['lemma_id'] != lid and
+                            (o['form'] or o['lemma']).casefold() == form['form'].casefold()
+                            for o in others), ('shared spelling', lid, form['form']))
+            report['form_alternatives'] += len(others)
             if sid is not None:
                 require(sid in ids and repo.readings.get((lid, form['form'])) == sid,
                         ('wrong inflection', lid, form['form'], sid))
@@ -214,6 +310,7 @@ async def validate(db, options):
             print('entries', i, flush=True)
     for old, current in aliases.items():
         linked = await service.entry(old)
+        EntryResponse.model_validate(linked, strict=True)
         require(linked['requested_lemma_id'] == old and linked['lemma_id'] == current, ('redirect',old))
     for k in ('meanings','corpus','expressions','articles','readings','form_senses','phrases','phrase_glosses',
               'citations','supplemental'):
@@ -226,6 +323,7 @@ async def validate(db, options):
                 report['withheld'] += 1
                 continue
             require(target in references and ex and ex['sense_id'] == target, ('sense',sid,target))
+            SenseExamplesResponse.model_validate(ex, strict=True)
             lid, group = references[target]
             require(ex['requested_sense_id'] == sid and ex['lemma_id'] == lid
                     and ex['examples']['items'][:3] == group['items']
@@ -233,7 +331,9 @@ async def validate(db, options):
             report['example_links'] += 1
             if j and j % 10000 == 0:
                 print('links',j,flush=True)
-    require((await service.suggest('huis'))['suggestions'], 'suggest')
+    suggestions = await service.suggest('huis')
+    SuggestResponse.model_validate(suggestions, strict=True)
+    require(suggestions['suggestions'], 'suggest')
     require(await repo.fuzzy_lookup('euroa', 5), 'fuzzy')
     if not options.skip_vectors:
         n = await repo.embedding_count(model, index_id)

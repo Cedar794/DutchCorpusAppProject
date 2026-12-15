@@ -20,6 +20,9 @@
 - `phrases.tsv` 每行记录一个多词查询和目标义项 ID。仅收录校订过的搭配及用法片段。条目必须能在公开义项的例句或用法中解释，不能占用词头、已收拼写或词形。拼写忽略大小写，直引号与弯引号视为同一撇号。
 - `phrase-glosses.tsv` 按原搭配、中文译义、英文译义、可选的荷语近义表达排列。中英文是整个搭配的译义。多种说法用分号分隔。编译时逐项核对搭配和译文，可用于反查的荷语表达仅进入搜索索引。
 - `references.tsv` 按词头 ID、标题、HTTPS 地址和适用的义项 ID 列表排列。多个 ID 用逗号隔开，空列表表示词条级参考资料。资料只作考证，保留原始数据来源及其许可。
+- `display-only.tsv` 按义项 ID、拼写排列。拼写必须同时登记在该义项的 `readings.tsv` 和所属词头的公开词形中。此类拼写仍显示在义项旁。单独查该拼写时不自动选中狭义用法，查询明确的搭配或义项链接时仍能定位。
+- `base-forms.tsv` 按词头 ID、拼写排列。只允许引用同词头下 `form-additions.tsv` 已登记的拼写。用于标明经核实的基本形式，使其在多个词形共用一个拼写时排在普通变位之前。
+- `relations.tsv` 每行依次为来源表名（`sense_relations` 或 `lemma_relations`）、原关系 ID、原起点 ID、原终点 ID、原类型、原置信度、核定起始义项 ID、核定目标义项 ID、核定类型、中文理由。原始两表中的有向记录都须覆盖，按来源表名和原关系 ID 唯一。保留时须绑定同一对词头下的两个可检索义项，类型用原类型或 `related`。义项表的保留关系应有反向记录。不展示时留空第七至九列，仍要给出理由。导入前对照原表快照，导入事务中的 `learner.check_relations` 会拒绝缺项或过期记录。
 
 语言内容由编辑逐条判断，脚本执行归并、格式规范化、完整性检查和序列化。保留原审核状态和来源。新增、改写的译文不会自动标为人工终审。只在查证全称后才可解除未知缩写状态。
 
@@ -37,11 +40,11 @@ python scripts/build_learner_vectors.py "$dir/inputs.jsonl.gz" "$CACHE" "$dir/ve
 
 检查草稿的 `issues.tsv` 和 `review.jsonl`。正式编译会拒绝未覆盖、重复、越界、错挂及不符合语言检查的记录。每次发布选用新的版次名。向量工具默认只检查缺口，真实调用需在有共享预算台账和合法服务配置的环境加入 `--execute`。只为模型和内容哈希尚无缓存的输入调用模型。维度为 1024，模型为 `text-embedding-v4`。预算不足或响应缺少可核实的用量时停止。不要新建台账绕开额度。
 
-1. 首次部署按时间顺序执行 `supabase/migrations/` 下的 `20261215080000_learner_editions.sql`、`20261215110000_learner_references.sql` 和 `20261215124000_learner_phrase_glosses.sql`。已有部署只需应用相应的后续迁移。每份脚本分别使用 `psql --single-transaction -v ON_ERROR_STOP=1` 执行。确认服务角色拥有读取权限、不能写入学习版或切换版次。通过带 `ON_ERROR_STOP=1` 的 psql 导入解压后的 `edition.sql.gz`。导入包内含事务。
+1. 首次部署按时间顺序执行 `supabase/migrations/` 下的 `20261215080000_learner_editions.sql`、`20261215110000_learner_references.sql`、`20261215124000_learner_phrase_glosses.sql`、`20261215134000_learner_relations.sql` 和 `20261215143000_learner_form_choices.sql`。已有部署只需应用相应的后续迁移。每份脚本分别使用 `psql --single-transaction -v ON_ERROR_STOP=1` 执行。确认服务角色拥有读取权限、不能写入学习版或切换版次。通过带 `ON_ERROR_STOP=1` 的 psql 导入解压后的 `edition.sql.gz`。导入包内含事务。新架构为已导入的词形与读法保留默认行为。早期未指定列名的 COPY 包只能配合原架构使用。要在新架构上重建旧内容，需补齐关系校订和词形配置并重新编译为独立版次。
 2. 校验向量文件的校验和与行数。在同一事务中建立临时表 `incoming (like learner.vectors)`，通过 `COPY incoming FROM STDIN WITH (FORMAT csv)` 导入解压后的向量。逐一核对模型及该版非空 `text_hash` 集合，双向差集必须为空。调用 `insert into learner.vectors select * from incoming on conflict do nothing`，提交后更新统计信息。保留前几版的向量供回退使用。
-3. 在管理角色的事务中运行 `select learner.activate('版次名')` 后回滚以验证一致性。将 `DATABASE_URL` 指向相同数据库的只读服务角色，执行 `python scripts/verify_learner_edition.py "$EDITION" --candidate`。该命令逐词查词、检查翻页和旧例句链接，并从数据库抽取实际向量核对。加 `--usage` 可额外验证 88 个词条的固定链接和关键释义，以及大小写、词形定位、同形词入口和搭配联想。变动内容须同步复核相应测试用例。期间不调用外部模型。没有 `--candidate` 时验证当前启用版次。
+3. 在管理角色的事务中运行 `select learner.activate('版次名')` 后回滚以验证一致性。将 `DATABASE_URL` 指向相同数据库的只读服务角色，执行 `python scripts/verify_learner_edition.py "$EDITION" --candidate`。该命令逐词查词、检查翻页和旧例句链接，并从数据库抽取实际向量核对。加 `--usage` 可额外验证 88 个词条的固定链接和关键释义，以及大小写、词形定位、同形词入口、搭配联想和已审核的关联义项。变动内容须同步复核相应测试用例。期间不调用外部模型。没有 `--candidate` 时验证当前启用版次。
 4. 发布匹配的后端代码和前端静态资源。在事务中调用 `learner.activate` 并提交，将服务配置的 `SEARCH_INDEX_VERSION` 设为 `learner-v1`，重启服务。检查内部健康状态以及公网查词、详情、例句、联想和按意思找词。对照语义卡片和详情页中的义项 ID、三语字段及例句。
-5. 需要回滚时调用同一函数激活上一有效版次，恢复匹配的环境配置与代码，重启并复验。首次发布回到原始库时，事务内仅将本次版次的 `active` 改为 false，恢复 `search-v1`。原始库没有被学习版覆盖。不要直接删除线上词条或向量。
+5. 需要回滚时调用同一函数激活上一有效版次，恢复匹配的环境配置与代码，重启并复验。回退到尚无关系审核记录的版本时必须同步恢复该版代码，否则关联查询将缺少结果。首次发布回到原始库时，事务内仅将本次版次的 `active` 改为 false，恢复 `search-v1`。原始库没有被学习版覆盖。不要直接删除线上词条或向量。
 
 ## 查询行为
 

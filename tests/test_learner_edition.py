@@ -206,6 +206,31 @@ class CompilationTests(unittest.TestCase):
         self.assertIn('hoofdletters/,{1000100141}',sql)
         self.assertIn('belg\n比利时挽马\n',list(read_gz(out/'inputs.jsonl.gz'))[-1][1])
 
+    def test_display_only_readings_and_editorial_base_forms_are_explicit(self):
+        (self.base/'form-additions.tsv').write_text('1|zijne|带词尾的形式\n1|ben|现在时\n')
+        (self.base/'readings.tsv').write_text('1000000001|zijne\n')
+        display = self.base/'display-only.tsv'
+        display.write_text('1000000001|zijne\n')
+        base = self.base/'base-forms.tsv'
+        base.write_text('1|ben\n')
+        self.compile()
+        with gzip.open(self.base/'release-1'/'edition.sql.gz','rt') as f:
+            sql = f.read()
+        self.assertIn('release-1,1000000001,zijne,False', sql)
+        self.assertIn('release-1,1,ben,现在时,True', sql)
+        self.assertIn('release-1,1,zijne,带词尾的形式,False', sql)
+        base.write_text('1|ben\n1|ben\n')
+        with self.assertRaisesRegex(ValueError, 'base form'):
+            self.compile()
+        base.write_text('2|ben\n')
+        with self.assertRaisesRegex(ValueError, 'base form'):
+            self.compile()
+        base.unlink()
+        for line in ('1|zijne', '1000000001|ben', '5|was'):
+            display.write_text(line+'\n')
+            with self.assertRaisesRegex(ValueError, 'Display-only'):
+                self.compile()
+
     def test_inflection_links_require_a_visible_spelling_and_a_local_sense(self):
         (self.base/'form-additions.tsv').write_text('1|ben|现在时\n')
         links = self.base/'form-senses.tsv'

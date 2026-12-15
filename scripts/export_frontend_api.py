@@ -44,10 +44,11 @@ def ts_type(schema):
 
 def export(destination):
     spec = create_app().openapi()
-    spec['info'].update(description='荷兰语词典后端接口。公网部署尚未完成；Key仅在后端保存。',
-                        **{'x-contract-revision':'2026-10-23'})
+    spec['info'].update(description='荷兰语在线词典。查词和联想支持词形、大小写读法与短语。按意思找词返回命中义项和相关义项。',
+                        **{'x-contract-revision':'2026-12-15'})
     spec['servers'] = [{'url':'http://127.0.0.1:8799','description':'离线响应回放服务，仅支持已录制场景'},
-                       {'url':'http://127.0.0.1:8080','description':'本地真实后端示例地址，需自行启动'}]
+                       {'url':'http://127.0.0.1:8080','description':'本地真实后端示例地址，需自行启动'},
+                       {'url':'https://nederlands.com.cn','description':'线上查词服务，按 IP 限流'}]
     spec['security'] = []
     schemas = spec.setdefault('components',{}).setdefault('schemas',{})
     for model in [*RESPONSES.values(),ErrorResponse]:
@@ -55,11 +56,11 @@ def export(destination):
         schemas.update(schema.pop('$defs',{}))
         schemas[model.__name__] = schema
     descriptions = {
-        '/lookup':('lookup','普通查词','精确词头/词形优先，未命中时纠错；不调用云模型。'),
-        '/suggest':('suggest','输入联想','前缀匹配，不足时模糊补足；不调用云模型。'),
-        '/entries/{lemma_id}':('getEntry','词条详情','四组独立分页；语料例句未经义项消歧；保留来源与审核状态。'),
+        '/lookup':('lookup','普通查词','优先匹配词头、词形和搭配。reading 提供具体义项定位。'),
+        '/suggest':('suggest','输入联想','按前缀匹配，保留同一词头的不同搭配。'),
+        '/entries/{lemma_id}':('getEntry','词条详情','四组独立分页。词头语料与义项例句分别展示。'),
         '/senses/{sense_id}/examples':('getSenseExamples','义项例句','有效例句和已有译文的分页读取。'),
-        '/semantic-search':('semanticSearch','按含义找词','直接Flash改写后进行v4检索；失败时原文回退，预算不足503；每次可能产生费用。'),
+        '/semantic-search':('semanticSearch','按含义找词','查询改写失败时用原文检索。相关词返回命中义项和来源义项。预算不足时返回 503。'),
         '/health':('health','内部健康检查','Nginx公网模板屏蔽此路径，前端无需轮询。'),
     }
     for path, model in RESPONSES.items():

@@ -1,4 +1,5 @@
 import { entryHash } from "./useDictionary";
+import { alternateSpellings } from "./entryMatch";
 import { groupWordForms } from "./wordForms";
 export function Icon({ kind = "arrow", ...props }) {
   return (
@@ -147,7 +148,15 @@ function PhraseMeaning({ phrase }) {
     </div>
   );
 }
-function WordLink({ item, api }) {
+const relationLabels = {
+  same_synset: "近义词",
+  synonym: "近义词",
+  family_head: "同词族",
+  family_member: "同词族",
+  collocation: "搭配词",
+  related: "相关义项",
+};
+function WordLink({ item, api, source }) {
   const s = item.matched_sense || {};
   const phrase = item.matched_phrase;
   return (
@@ -157,6 +166,13 @@ function WordLink({ item, api }) {
       onClick={(e) => api.follow(item, e)}
     >
       <div className="min-w-0">
+        {source && (
+          <p className="relation-source">
+            <span lang="nl">{source.matched_sense?.display_lemma || source.lemma}</span>
+            {source.matched_sense?.translation_zh && <>（{source.matched_sense.translation_zh}）</>}
+            {" · "}{relationLabels[item.relation_type] || "相关词"}
+          </p>
+        )}
         <div className="word-title">
           <h2 lang="nl">{s.display_lemma || item.lemma}</h2>
           <Level level={item.level} />
@@ -195,6 +211,7 @@ function Entry({ api }) {
       ),
     ],
     hasReadings = !!d.readings?.length,
+    alternatives = alternateSpellings(d, api.view.mode === "lookup" ? q : null),
     { highlights, details } = groupWordForms(d.forms?.items, d.lemma);
   return (
     <>
@@ -218,13 +235,13 @@ function Entry({ api }) {
             {d.entry_kind === "unresolved" && <span>含义待核</span>}
           </div>
           <KeyForms groups={highlights} />
-          {!!d.alternatives?.length && (
+          {!!alternatives.words.length && (
             <nav className="alternative-words" aria-label="同形词条">
-              <span>同一拼写也可查</span>
-              {d.alternatives.map((word) => (
+              <span>「<b lang="nl">{alternatives.spelling}</b>」也可查</span>
+              {alternatives.words.map((word) => (
                 <a
                   key={word.lemma_id}
-                  href={entryHash(word.lemma_id, word.lemma)}
+                  href={entryHash(word.lemma_id, alternatives.spelling)}
                   lang="nl"
                 >
                   {word.lemma}
@@ -242,11 +259,11 @@ function Entry({ api }) {
         {(d.senses?.items || []).map((s, i) => {
           const zh = translate(s, "zh"),
             en = translate(s, "en"),
-            matched = s.sense_id === api.view.matchedId,
+            matched = s.sense_id === api.view.match?.senseId,
             showArticle = s.article && (!articles.length || pos.length > 1 || hasReadings);
           return (
             <section
-              className={s.sense_id === api.view.matchedId ? "sense is-matched" : "sense"}
+              className={matched ? "sense is-matched" : "sense"}
               key={s.sense_id}
               id={"sense-" + s.sense_id}
             >
@@ -264,7 +281,7 @@ function Entry({ api }) {
                     )}
                   </span>
                 )}
-                {matched && <PhraseMeaning phrase={api.view.collocation} />}
+                {matched && <PhraseMeaning phrase={api.view.match.collocation} />}
                 {zh && (
                   <Label as="h3" label="中文释义" lang="zh-CN">
                     {zh}
@@ -411,7 +428,14 @@ export default function Results({ api }) {
           {!!v.data.related_results?.length && (
             <Extra title="相关词">
               {v.data.related_results.map((item, i) => (
-                <WordLink key={item.lemma_id || i} item={item} api={api} />
+                <WordLink
+                  key={item.lemma_id || i}
+                  item={item}
+                  api={api}
+                  source={v.data.results.find((hit) =>
+                    hit.lemma_id === item.source_result_lemma_id &&
+                    hit.matched_sense?.sense_id === item.source_result_sense_id)}
+                />
               ))}
             </Extra>
           )}

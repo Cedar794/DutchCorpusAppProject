@@ -25,7 +25,20 @@ class Page(Contract, Generic[T]):
     next_offset: int | None
 
 
+class Reading(Contract):
+    spelling: str
+    sense_id: int
+    sense_no: int | None = None
+    auto_select: bool | None = None
+
+
+class Phrase(Reading):
+    translation_zh: str | None = None
+    translation_en: str | None = None
+
+
 class LookupCandidate(Contract):
+    reading: Phrase | None = None
     lemma_id: int
     entry_url: str
     lemma: str
@@ -51,8 +64,9 @@ class SuggestResponse(Contract):
 
 
 class Source(Contract):
-    source_id: int
-    source_key: str
+    source_id: int | None
+    source_key: str | None
+    sense_ids: list[int] | None = None
     name: str
     source_type: str
     url: str | None
@@ -63,7 +77,7 @@ class Source(Contract):
 
 
 class PartOfSpeech(Contract):
-    lemma_pos_entry_id: int
+    lemma_pos_entry_id: int | None
     pos: str
     app_pos: str | None
     label_zh: str | None
@@ -76,25 +90,31 @@ class PartOfSpeech(Contract):
 
 
 class SenseTranslation(Contract):
-    translation_id: int
+    edited: bool | None = None
+    translation_id: int | None
     sense_id: int
     lang: str
     gloss: str
     explanation: str | None
     review_status: Review
-    confidence: float = Field(ge=0,le=1)
+    confidence: float | None = Field(ge=0,le=1)
     source_id: int | None
 
 
-class ExampleTranslation(Contract):
-    translation_id: int
-    example_id: int
+class CorpusTranslation(Contract):
+    edited: bool | None = None
+    translation_id: int | None
     lang: str
     translation: str
     source_id: int | None
 
 
+class ExampleTranslation(CorpusTranslation):
+    example_id: int
+
+
 class Example(Contract):
+    edited: bool | None = None
     example_id: int
     sense_id: int
     ex_nl: str
@@ -106,9 +126,15 @@ class Example(Contract):
 
 class Sense(Contract):
     sense_id: int
+    source_sense_ids: list[int] | None = None
+    source_ids: list[int] | None = None
+    editorial_addition: bool | None = None
+    article: str | None = None
+    display_lemma: str | None = None
+    pos_label_zh: str | None = None
     lemma_pos_entry_id: int | None
     pos: str | None
-    sense_no: str | None
+    sense_no: int | str | None
     definition_nl: str
     usage_note: str | None
     domain: str | None
@@ -117,8 +143,8 @@ class Sense(Contract):
     is_core: bool
     app_sense_order: int | None
     review_status: Review
-    confidence: float = Field(ge=0,le=1)
-    source_id: int
+    confidence: float | None = Field(ge=0,le=1)
+    source_id: int | None
     translations: list[SenseTranslation]
     translation_zh: str
     translation_en: str
@@ -127,22 +153,25 @@ class Sense(Contract):
 
 
 class Form(Contract):
-    form_id: int
+    alternatives: list[LookupCandidate] | None = None
+    form_id: int | None
+    sense_id: int | None = None
     lemma_pos_entry_id: int | None
     form: str
     form_type: str | None
     app_form_role: str | None
     display_label_zh: str | None
     display_label_en: str | None
-    morph_features: dict[str,Any]
+    morph_features: dict[str,Any] | None
     is_canonical: bool
     is_observed: bool
     needs_review: bool
-    confidence: float = Field(ge=0,le=1)
+    confidence: float | None = Field(ge=0,le=1)
     source_id: int | None
 
 
 class CorpusExample(Contract):
+    translations: list[CorpusTranslation] | None = None
     lemma_example_id: int
     lemma_pos_entry_id: int | None
     form_id: int | None
@@ -163,7 +192,7 @@ class Expression(Contract):
     expression_type: str
     expression_nl: str
     definition_nl: str
-    usage_note: str
+    usage_note: str | None
     gloss_en: str
     explanation_en: str
     gloss_zh: str
@@ -176,10 +205,18 @@ class Expression(Contract):
 
 
 class EntryResponse(Contract):
+    edition: str | None = None
+    entry_kind: Literal["word","proper","abbreviation","symbol","unresolved"] | None = None
+    supplemental: bool | None = None
+    requested_lemma_id: int | None = None
+    readings: list[Reading] | None = None
+    alternatives: list[LookupCandidate] | None = None
+    phrases: list[Phrase] | None = None
+    project_level: Level | None = None
     lemma_id: int
     lemma: str
     display_lemma: str | None
-    level: Level
+    level: Level | None
     cefr_level: str | None
     is_academic: bool
     word_family: str | None
@@ -197,6 +234,8 @@ class EntryResponse(Contract):
 
 
 class SenseExamplesResponse(Contract):
+    edition: str | None = None
+    requested_sense_id: int | None = None
     sense_id: int
     lemma_id: int
     entry_url: str
@@ -212,15 +251,20 @@ class QueryRewrite(Contract):
     prompt_version: str | None
 
 
-class MatchedSense(Contract):
+class LinkedSense(Contract):
     sense_id: int
+    display_lemma: str | None = None
     definition_nl: str
     translation_zh: str
     translation_en: str
+
+
+class MatchedSense(LinkedSense):
     semantic_score: float
 
 
 class SemanticResult(Contract):
+    matched_phrase: Phrase | None = None
     lemma_id: int
     entry_url: str
     lemma: str
@@ -231,6 +275,8 @@ class SemanticResult(Contract):
 
 
 class RelatedResult(Contract):
+    matched_sense: LinkedSense | None = None
+    level: Level | None = None
     lemma_id: int
     lemma: str
     entry_url: str

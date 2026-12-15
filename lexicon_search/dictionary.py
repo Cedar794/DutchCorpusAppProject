@@ -105,6 +105,7 @@ def _candidate_from_form(form: FormSummary, query: str, match_type: str) -> Look
         form_id=form.form_id,
         form=form.form,
         match_type="phrase" if form.is_phrase else match_type,
+        is_canonical=form.is_canonical and form.recommend,
         score=breakdown.score,
         confidence=min(breakdown.score, 1.0),
     )
@@ -123,6 +124,7 @@ def _candidate_from_lemma(lemma: LemmaSummary, match_type: str) -> LookupCandida
         form_id=None,
         form=None,
         match_type=match_type,
+        is_canonical=True,
         score=breakdown.score,
         confidence=min(breakdown.score, 1.0),
     )
@@ -132,9 +134,15 @@ def _dedupe_candidates(candidates: list[LookupCandidate], query: str, written: s
                        *, distinct_phrases: bool = False) -> list[LookupCandidate]:
     # A frequent inflection of another word must not hide an exact headword.
     def priority(item):
+        exact_form = item.form is not None and normalize_query(item.form) == query
         return (item.lemma.lemma_norm != query, item.lemma.lemma != written,
                 item.match_type != "lemma_exact" if item.lemma.lemma_norm == query else False,
-                item.form != written, -item.score, item.lemma.lemma)
+                item.form != written, not exact_form,
+                # An exact base form outranks a participle of another
+                # headword; abbreviated and regular forms can also tie at
+                # the cap of the frequency boost. Use frequency before A-Z.
+                exact_form and not item.is_canonical,
+                -item.score, -item.lemma.frequency, item.lemma.lemma)
 
     best: dict[tuple[int, str | None], LookupCandidate] = {}
     for candidate in candidates:

@@ -82,7 +82,7 @@ class LearnerReader(EntryReader):
         return await connection.fetch("""
             select m.*, coalesce(s.is_core,false) is_core, s.source_id,
                    coalesce(s.review_status::text,'unreviewed') review_status,
-                   p.id pid, p.gender, a.article, r.spelling reading, coalesce(p.needs_review, true) needs_review,
+                   p.id pid, p.gender, a.article, r.spelling reading, r.auto_select, coalesce(p.needs_review, true) needs_review,
                    t.app_pos, coalesce(t.app_pos_label_zh,t.description_zh) label_zh,
                    coalesce(t.app_pos_label_en,t.english) label_en, t.dutch label_nl,
                    src.source_sense_ids, src.source_ids
@@ -153,7 +153,8 @@ class LearnerReader(EntryReader):
                 parts = parts_for_meanings(rows)
                 result["parts_of_speech"] = list(parts.values())
                 result["readings"] = [
-                    {"sense_id": r["sense_id"], "sense_no": r["ordinal"], "spelling": r["reading"]}
+                    {"sense_id": r["sense_id"], "sense_no": r["ordinal"], "spelling": r["reading"],
+                     **({"auto_select": False} if not r["auto_select"] else {})}
                     for r in rows if r["reading"] and r["reading"] != result["lemma"]
                 ]
                 senses = [
@@ -182,7 +183,7 @@ class LearnerReader(EntryReader):
                     select null::bigint form_id,null::bigint lemma_pos_entry_id,spelling form,
                            'editorial' form_type,'dictionary_wordform' app_form_role,
                            label_zh display_label_zh,null::text display_label_en,
-                           null::jsonb morph_features,false is_canonical,false is_observed,
+                           null::jsonb morph_features,is_base is_canonical,false is_observed,
                            true needs_review,null::float8 confidence,null::bigint source_id,x.sense_id
                     from learner.form_additions left join learner.form_senses x using (edition,lemma_id,spelling)
                     where edition=$1 and lemma_id=$2 order by spelling

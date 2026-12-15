@@ -400,6 +400,7 @@ svg {
   color: #76898d;
 }
 .sense.is-matched {
+  scroll-margin-block: 16px;
   background: linear-gradient(90deg, #eaf6f3, transparent 90%);
   box-shadow: -12px 0 #eaf6f3, -15px 0 var(--accent);
 }
@@ -570,6 +571,13 @@ h3.labeled {
 .result-link .word-title {
   margin-bottom: 16px;
   gap: 12px;
+}
+.relation-source {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 .result-link h2 {
   font-size: 30px;
