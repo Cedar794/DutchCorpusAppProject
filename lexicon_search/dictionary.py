@@ -10,7 +10,7 @@ from lexicon_search.scoring import dictionary_score, normalized_similarity
 class DictionaryIndex:
     def __init__(
         self,
-        lemmas_by_norm: dict[str, LemmaSummary],
+        lemmas_by_norm: dict[str, list[LemmaSummary]],
         forms_by_norm: dict[str, list[FormSummary]],
         accent_entries: dict[str, list[LookupCandidate]],
         prefix_entries: dict[str, list[LookupCandidate]],
@@ -22,7 +22,7 @@ class DictionaryIndex:
 
     @classmethod
     def from_rows(cls, lemmas: list[LemmaSummary], forms: list[FormSummary]) -> "DictionaryIndex":
-        lemmas_by_norm = {lemma.lemma_norm: lemma for lemma in lemmas}
+        lemmas_by_norm = defaultdict(list)
         forms_by_norm: dict[str, list[FormSummary]] = defaultdict(list)
         accent_entries: dict[str, list[LookupCandidate]] = defaultdict(list)
         prefix_entries: dict[str, list[LookupCandidate]] = defaultdict(list)
@@ -30,17 +30,20 @@ class DictionaryIndex:
         for form in forms:
             forms_by_norm[form.form_norm].append(form)
             candidate = _candidate_from_form(form, form.form_norm, "form_exact")
-            accent_entries[accent_key(form.form_norm)].append(candidate)
-            accent_entries[punctuation_key(form.form_norm)].append(candidate)
-            for prefix in _prefixes(form.form_norm):
-                prefix_entries[prefix].append(candidate)
+            if form.lemma.recommend and form.recommend:
+                accent_entries[accent_key(form.form_norm)].append(candidate)
+                accent_entries[punctuation_key(form.form_norm)].append(candidate)
+                for prefix in _prefixes(form.form_norm):
+                    prefix_entries[prefix].append(candidate)
 
         for lemma in lemmas:
+            lemmas_by_norm[lemma.lemma_norm].append(lemma)
             candidate = _candidate_from_lemma(lemma, "lemma_exact")
-            accent_entries[accent_key(lemma.lemma_norm)].append(candidate)
-            accent_entries[punctuation_key(lemma.lemma_norm)].append(candidate)
-            for prefix in _prefixes(lemma.lemma_norm):
-                prefix_entries[prefix].append(candidate)
+            if lemma.recommend:
+                accent_entries[accent_key(lemma.lemma_norm)].append(candidate)
+                accent_entries[punctuation_key(lemma.lemma_norm)].append(candidate)
+                for prefix in _prefixes(lemma.lemma_norm):
+                    prefix_entries[prefix].append(candidate)
 
         for entries in prefix_entries.values():
             entries.sort(key=lambda item: (-item.score, item.lemma.lemma))
@@ -54,8 +57,7 @@ class DictionaryIndex:
         for form in self.forms_by_norm.get(normalized, []):
             candidates.append(_candidate_from_form(form, normalized, "form_exact"))
 
-        lemma = self.lemmas_by_norm.get(normalized)
-        if lemma is not None:
+        for lemma in self.lemmas_by_norm.get(normalized, []):
             candidates.append(_candidate_from_lemma(lemma, "lemma_exact"))
 
         if not candidates:
@@ -64,12 +66,21 @@ class DictionaryIndex:
         if not candidates:
             candidates.extend(self.accent_entries.get(punctuation_key(normalized), []))
 
-        return _dedupe_candidates(candidates)[:limit]
+        return _dedupe_candidates(candidates, normalized, query.strip())[:limit]
 
     def suggest(self, query: str, limit: int = 10) -> list[LookupCandidate]:
         normalized = normalize_query(query)
         candidates = self.prefix_entries.get(normalized, [])
-        return _dedupe_candidates(candidates)[:limit]
+        return _dedupe_candidates(candidates, normalized, query.strip())[:limit]
+
+    def alternatives(self, lemma_id: int, spelling: str) -> list[dict]:
+        """Expose other exact readings of this spelling, never unverified corpus guesses."""
+        key = normalize_query(spelling)
+        candidates = [_candidate_from_lemma(w, "lemma_exact") for w in self.lemmas_by_norm.get(key, [])]
+        candidates.extend(_candidate_from_form(f, key, "form_exact") for f in self.forms_by_norm.get(key, [])
+                          if f.recommend)
+        return [c.to_public_dict() for c in _dedupe_candidates(candidates, key, spelling)
+                if c.lemma.lemma_id != lemma_id and c.lemma.recommend][:5]
 
 
 def _prefixes(value: str) -> list[str]:
@@ -112,10 +123,16 @@ def _candidate_from_lemma(lemma: LemmaSummary, match_type: str) -> LookupCandida
     )
 
 
-def _dedupe_candidates(candidates: list[LookupCandidate]) -> list[LookupCandidate]:
+def _dedupe_candidates(candidates: list[LookupCandidate], query: str, written: str = "") -> list[LookupCandidate]:
+    # A frequent inflection of another word must not hide an exact headword.
+    def priority(item):
+        return (item.lemma.lemma_norm != query, item.lemma.lemma != written,
+                item.match_type != "lemma_exact" if item.lemma.lemma_norm == query else False,
+                -item.score, item.lemma.lemma)
+
     best: dict[int, LookupCandidate] = {}
     for candidate in candidates:
         existing = best.get(candidate.lemma.lemma_id)
-        if existing is None or candidate.score > existing.score:
+        if existing is None or priority(candidate) < priority(existing):
             best[candidate.lemma.lemma_id] = candidate
-    return sorted(best.values(), key=lambda item: (-item.score, item.lemma.lemma))
+    return sorted(best.values(), key=priority)

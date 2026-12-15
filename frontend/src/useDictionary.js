@@ -23,8 +23,10 @@ function cacheSet(cache, key, value, max) {
   cache.set(key, value);
   if (cache.size > max) cache.delete(cache.keys().next().value);
 }
-export function entryHash(id, q, mode = "lookup") {
-  return "#/woord/" + id + "?" + new URLSearchParams({ q, mode });
+export function entryHash(id, q, mode = "lookup", senseId = null) {
+  const params = new URLSearchParams({ q, mode });
+  if (senseId) params.set("sense", String(senseId));
+  return "#/woord/" + id + "?" + params;
 }
 const queryHash = (mode, q) =>
   "#/" +
@@ -174,20 +176,22 @@ export function useDictionary() {
     kind = r.mode,
     replace = false,
     back = null,
+    senseId = null,
   ) {
     updateMode(kind);
     updateQuery(q);
     await action(async (signal) => {
       const data = await request(
-        `/entries/${id}?sense_limit=10&example_limit=3`,
+        `/entries/${id}?sense_limit=${senseId ? 50 : 10}&example_limit=3`,
         { signal },
       );
       if (signal.aborted) return;
       const term = q || data.lemma;
       updateQuery(term);
+      const matched = data.senses.items.find((s) => s.sense_id === senseId);
       save(
-        { kind: "entry", data, q: term, mode: kind, back },
-        entryHash(id, term, kind),
+        { kind: "entry", data, q: term, mode: kind, back, matchedId: matched?.sense_id },
+        entryHash(id, term, kind, matched?.sense_id),
         replace,
       );
       window.scrollTo(0, 0);
@@ -351,6 +355,8 @@ export function useDictionary() {
     await action(async (signal) => {
       const data = await request(path, { signal });
       if (signal.aborted || r.view !== v) return;
+      if (data.edition !== v.data.edition)
+        throw Error("词典已更新，请重新查询这个词。");
       const next = sense ? data.examples : data[group],
         merged = { ...next, items: [...old.items, ...next.items] };
       const d = sense
@@ -376,6 +382,7 @@ export function useDictionary() {
       r.mode,
       false,
       r.view?.kind === "semantic" ? location.hash : null,
+      item.matched_sense?.sense_id,
     );
   }
   function route() {
@@ -400,7 +407,7 @@ export function useDictionary() {
     updateMode(kind);
     updateQuery(p.get("q") || "");
     updateView(null);
-    if (id) openEntry(id[1], r.query, kind, true);
+    if (id) openEntry(id[1], r.query, kind, true, null, Number(p.get("sense")) || null);
     else if (path === "/zoeken" && r.query) search();
   }
   useEffect(() => {
@@ -424,6 +431,10 @@ export function useDictionary() {
         .getElementById("suggestion-" + selected)
         ?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  useEffect(() => {
+    if (view?.matchedId)
+      document.getElementById("sense-" + view.matchedId)?.scrollIntoView({ block: "center" });
+  }, [view?.matchedId]);
   return {
     mode,
     query,

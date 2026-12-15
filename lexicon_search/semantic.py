@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from lexicon_search.meaning_match import gloss_boost
 from lexicon_search.models import SemanticCandidate
 from lexicon_search.scoring import semantic_score
 from lexicon_search.query_rewrite import PROMPT_VERSION, RewriteResult
@@ -49,9 +50,14 @@ class SemanticSearchEngine:
                 frequency=candidate.frequency,
                 level=candidate.level,
             )
+            boost = gloss_boost(query, candidate) if getattr(self.repository, "edition", None) else 0.0
+            score = breakdown.score + boost
             existing = by_lemma.get(candidate.lemma_id)
-            if existing is None or breakdown.score > existing[1]:
-                by_lemma[candidate.lemma_id] = (candidate, breakdown.score, breakdown.reasons)
+            if existing is None or score > existing[1]:
+                reasons = dict(breakdown.reasons)
+                if boost:
+                    reasons["gloss_match"] = boost
+                by_lemma[candidate.lemma_id] = (candidate, score, reasons)
 
         ordered = sorted(by_lemma.values(), key=lambda item: (-item[1], item[0].lemma))[:limit]
         return {

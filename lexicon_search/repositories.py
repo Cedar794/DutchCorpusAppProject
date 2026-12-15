@@ -5,6 +5,8 @@ from typing import Any
 
 from lexicon_search.db import Database, vector_literal
 from lexicon_search.entry_details import EntryReader
+from lexicon_search.learner import LearnerReader
+from lexicon_search.normalization import normalize_query
 from lexicon_search.models import (
     FormSummary,
     LemmaSummary,
@@ -19,12 +21,15 @@ from lexicon_search.scoring import dictionary_score
 class SearchRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
+        self.edition = None
+        self.words: dict[int, LemmaSummary] = {}
+        self.reader = EntryReader(database)
 
     async def load_entry(self, lemma_id: int, **pagination) -> dict | None:
-        return await EntryReader(self.database).load_entry(lemma_id, **pagination)
+        return await self.reader.load_entry(lemma_id, **pagination)
 
     async def load_sense_examples(self, sense_id: int, **pagination) -> dict | None:
-        return await EntryReader(self.database).load_sense_examples(sense_id, **pagination)
+        return await self.reader.load_sense_examples(sense_id, **pagination)
 
     async def ping(self):
         async with self.database.acquire() as connection:
@@ -32,6 +37,16 @@ class SearchRepository:
 
     async def embedding_count(self, model, index_version):
         async with self.database.acquire() as connection:
+            if self.edition:
+                row = await connection.fetchrow("""
+                    select count(*) required,count(v.text_hash) indexed
+                    from learner.editions e join learner.meanings m using (edition)
+                    left join learner.vectors v on v.embedding_model=e.embedding_model
+                      and v.text_hash=m.text_hash
+                    where e.edition=$1 and e.embedding_model=$2 and e.index_version=$3
+                      and m.text_hash is not null
+                """, self.edition, model, index_version)
+                return row['indexed'] if row['indexed'] == row['required'] else 0
             # One active version must never mix embeddings from different models.
             rows = await connection.fetch(
                 'select embedding_model, count(*) n from public.sense_embeddings '
@@ -42,6 +57,11 @@ class SearchRepository:
 
     async def load_dictionary_rows(self) -> tuple[list[LemmaSummary], list[FormSummary]]:
         async with self.database.acquire() as connection:
+            # Pin one edition for the lifetime of the in-memory search index.
+            if await connection.fetchval("select to_regnamespace('learner') is not null"):
+                edition = await connection.fetchval("select edition from learner.editions where active")
+                if edition:
+                    return await self._load_edition(connection, edition)
             lemma_rows = await connection.fetch(
                 """
                 select id, lemma, lemma_norm, level, coalesce(cc100_freq, subtlex_freq, 0) as frequency
@@ -94,6 +114,46 @@ class SearchRepository:
         ]
         return lemmas, forms
 
+    async def _load_edition(self, connection, edition):
+        rows = await connection.fetch("""
+            select w.lemma_id,w.spelling,w.kind,l.lemma_norm,l.level,a.target_id,
+                   coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
+            from learner.words w join public.lemmas l on l.id=w.lemma_id
+            left join learner.redirects a using(edition,lemma_id)
+            where w.edition=$1 and l.review_status='accepted'
+        """, edition)
+        words = {
+            r["lemma_id"]: LemmaSummary(
+                r["lemma_id"], r["spelling"], normalize_query(r["spelling"]),
+                r["level"] if r["kind"] == "word" else None,
+                r["frequency"], recommend=r["kind"] != "unresolved",
+            ) for r in rows if r["target_id"] is None
+        }
+        forms = [
+            FormSummary(r["form_id"], r["spelling"], normalize_query(r["spelling"]),
+                        words[r["lemma_id"]], r["is_canonical"], r["frequency"], r["visible"])
+            for r in await connection.fetch("""
+                select v.form_id,v.lemma_id,v.spelling,v.visible,f.is_canonical,coalesce(t.freq_count,0) frequency
+                from learner.forms v join public.forms f on f.id=v.form_id
+                left join public.form_corpus_stats t on t.form_id=v.form_id
+                where v.edition=$1 and f.is_active
+                union all
+                select null::bigint,lemma_id,spelling,true,false,0 from learner.form_additions
+                where edition=$1
+            """, edition)
+            if r["lemma_id"] in words
+        ]
+        for r in rows:
+            # Keep older underscored spellings and links searchable.
+            word = words.get(r["target_id"] or r["lemma_id"])
+            if word and r["lemma_norm"] != word.lemma_norm:
+                forms.append(FormSummary(None, word.lemma, r["lemma_norm"], word, True,
+                                         word.frequency, recommend=False))
+        self.words = words
+        self.edition = edition
+        self.reader = LearnerReader(self.database, edition)
+        return list(words.values()), forms
+
     async def match_senses(
         self,
         embedding: list[float],
@@ -102,15 +162,37 @@ class SearchRepository:
     ) -> list[SemanticCandidate]:
         literal = vector_literal(embedding)
         async with self.database.acquire() as connection:
-            rows = await connection.fetch(
-                """
+            if self.edition:
+                async with connection.transaction(readonly=True):
+                    # HNSW defaults to 40. Allow for earlier revisions in the shared vector table.
+                    search_width = min(1000, max(100, candidate_count * 3))
+                    await connection.execute(f"set local hnsw.ef_search={search_width}")
+                    rows = await connection.fetch("""
+                    with nearest as materialized (
+                      select v.text_hash, v.embedding <=> $1::extensions.vector(1024) distance
+                      from learner.vectors v
+                      where v.embedding_model=(select embedding_model from learner.editions
+                        where edition=$4 and index_version=$3)
+                      order by v.embedding <=> $1::extensions.vector(1024) limit $5
+                    )
+                    select m.sense_id,m.lemma_id,w.spelling lemma,
+                           case when w.kind='word' then l.level end level,
+                           m.definition_nl,m.zh translation_zh,m.en translation_en,
+                           1.0-n.distance similarity,coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
+                    from nearest n join learner.meanings m on m.text_hash=n.text_hash and m.edition=$4
+                    join learner.words w using (edition,lemma_id)
+                    join public.lemmas l on l.id=w.lemma_id
+                    left join public.senses s on s.id=m.sense_id
+                    where l.review_status='accepted' and w.kind<>'unresolved'
+                      and (m.sense_id>=1000000000 or (s.review_status<>'rejected'
+                        and s.merged_into_sense_id is null))
+                    order by n.distance,m.ordinal,m.sense_id limit $2
+                    """, literal, candidate_count, index_version, self.edition, search_width)
+            else:
+                rows = await connection.fetch("""
                 select *
                 from public.match_senses($1::extensions.vector(1024), $2::integer, $3::text)
-                """,
-                literal,
-                candidate_count,
-                index_version,
-            )
+                """, literal, candidate_count, index_version)
         return [
             SemanticCandidate(
                 sense_id=int(row["sense_id"]),
@@ -128,8 +210,34 @@ class SearchRepository:
 
     async def fuzzy_lookup(self, query_norm: str, limit: int) -> list[LookupCandidate]:
         async with self.database.acquire() as connection:
-            rows = await connection.fetch(
-                """
+            if self.edition:
+                rows = await connection.fetch("""
+                    with hits as (
+                        select lemma_id,null::bigint form_id,null::text form,true is_canonical,
+                               'lemma_fuzzy' match_type,similarity(lower(spelling),$1) text_similarity
+                        from learner.words where edition=$3 and lower(spelling) % $1
+                        union all
+                        select f.lemma_id,f.id,v.spelling,f.is_canonical,
+                               'form_fuzzy',similarity(lower(v.spelling),$1)
+                        from public.forms f join learner.forms v on v.form_id=f.id
+                        where v.edition=$3 and v.visible and f.is_active and lower(v.spelling) % $1
+                        union all
+                        select lemma_id,null::bigint,spelling,false,'form_fuzzy',similarity(lower(spelling),$1)
+                        from learner.form_additions where edition=$3 and lower(spelling) % $1
+                    )
+                    select * from (
+                        select distinct on (h.lemma_id) h.*,w.spelling lemma,l.lemma_norm,l.level,
+                            coalesce(l.cc100_freq,l.subtlex_freq,0) frequency
+                        from hits h join learner.words w using(lemma_id)
+                        join public.lemmas l on l.id=w.lemma_id
+                        where w.edition=$3 and w.kind<>'unresolved' and l.review_status='accepted'
+                          and not exists (select 1 from learner.redirects a
+                            where a.edition=$3 and a.lemma_id=w.lemma_id)
+                        order by h.lemma_id,h.text_similarity desc,h.is_canonical desc,h.form_id
+                    ) c order by text_similarity desc,frequency desc,lemma limit $2
+                """, query_norm, limit, self.edition)
+            else:
+                rows = await connection.fetch("""
                 select *
                 from (
                   select distinct on (lemma_id) *
@@ -170,13 +278,10 @@ class SearchRepository:
                 ) unique_candidates
                 order by text_similarity desc, frequency desc, lemma asc
                 limit $2
-                """,
-                query_norm,
-                limit,
-            )
+                """, query_norm, limit)
         output = []
         for row in rows:
-            lemma = LemmaSummary(
+            lemma = self.words.get(row["lemma_id"]) or LemmaSummary(
                 lemma_id=int(row["lemma_id"]),
                 lemma=row["lemma"],
                 lemma_norm=row["lemma_norm"],
@@ -188,7 +293,7 @@ class SearchRepository:
                 normalized_similarity_value=float(row["text_similarity"] or 0.0),
                 frequency=int(row["frequency"] or 0),
                 is_canonical=bool(row["is_canonical"]),
-                level=row["level"],
+                level=lemma.level,
             )
             output.append(
                 LookupCandidate(
@@ -233,8 +338,9 @@ class SearchRepository:
         if not lemma_ids and not sense_ids:
             return []
         async with self.database.acquire() as connection:
-            rows = await connection.fetch(
-                """
+            # A displayed sense may represent several corpus senses. Resolve both
+            # ends before exposing a relation, omitting any withheld target.
+            common = """
                 select
                   lr.lemma_id_to as lemma_id,
                   l.lemma,
@@ -245,8 +351,26 @@ class SearchRepository:
                   lr.confidence::double precision as score
                 from public.lemma_relations lr
                 join public.lemmas l on l.id = lr.lemma_id_to
-                where lr.lemma_id_from = any($1::bigint[])
+                where lr.lemma_id_from = any($1::bigint[]) and l.review_status='accepted'
                 union all
+            """
+            if self.edition:
+                rows = await connection.fetch(common + """
+                    select target.lemma_id, l.lemma, sr.relation_type,
+                           source.lemma_id, d.sense_id, 'sense_relations', sr.confidence::double precision
+                    from learner.decisions d join public.sense_relations sr on sr.sense_id_from=d.source_sense_id
+                    join learner.decisions t on t.edition=d.edition and t.source_sense_id=sr.sense_id_to
+                    join public.senses source on source.id=sr.sense_id_from
+                    join public.senses target on target.id=sr.sense_id_to
+                    join public.senses canonical on canonical.id=t.sense_id
+                    join public.lemmas l on l.id=target.lemma_id
+                    where d.edition=$3 and d.sense_id=any($2::bigint[]) and l.review_status='accepted'
+                      and source.review_status<>'rejected' and source.merged_into_sense_id is null
+                      and target.review_status<>'rejected' and target.merged_into_sense_id is null
+                      and canonical.review_status<>'rejected' and canonical.merged_into_sense_id is null
+                """, lemma_ids, sense_ids, self.edition)
+            else:
+                rows = await connection.fetch(common + """
                 select
                   target.lemma_id as lemma_id,
                   l.lemma,
@@ -262,15 +386,12 @@ class SearchRepository:
                 where sr.sense_id_from = any($2::bigint[])
                   and sr.sense_id_to is not null
                   and source.review_status <> 'rejected'
-                  and target.review_status <> 'rejected'
-                """,
-                lemma_ids,
-                sense_ids,
-            )
+                  and target.review_status <> 'rejected' and l.review_status='accepted'
+                """, lemma_ids, sense_ids)
         return [
             RelatedResult(
                 lemma_id=int(row["lemma_id"]),
-                lemma=row["lemma"],
+                lemma=self.words[row["lemma_id"]].lemma if self.edition else row["lemma"],
                 relation_type=row["relation_type"],
                 source_result_lemma_id=int(row["source_result_lemma_id"]),
                 source_result_sense_id=None
@@ -280,6 +401,7 @@ class SearchRepository:
                 score=float(row["score"] or 0.0),
             )
             for row in rows
+            if not self.edition or (row["lemma_id"] in self.words and self.words[row["lemma_id"]].recommend)
         ]
 
     async def load_senses_for_embedding(self, limit=None) -> list["SenseEmbeddingInput"]:

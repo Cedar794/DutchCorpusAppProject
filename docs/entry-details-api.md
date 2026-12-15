@@ -1,5 +1,9 @@
 # 词条详情 API
 
+## 学习版词库
+
+服务启用学习版后，词条响应带有 `edition`、`entry_kind`、`project_level` 和 `alternatives`。词性以所展示的全部义项为准。每条义项提供 `source_sense_ids`、`source_ids`、`editorial_addition`、`pos_label_zh` 及校订后的三语内容。校订译文的独立来源 ID 可以为空，新增例句、词形也可能没有原库 ID。语料例句有中文翻译。合并的旧链接解析到代表义项，返回 `requested_sense_id` 与 `sense_id`。旧词头重定向时带有 `requested_lemma_id`。具体规则和回滚步骤见[学习版词库](learner-editions.md)。
+
 ## 普通查词到详情
 
 先请求 `GET /lookup?q=huizen`，命中结果的 `best_match` 返回 `lemma_id=138`、`lemma=huis` 和 `entry_url=/entries/138`。再请求该地址读取词条。纠错建议、输入联想、语义结果和关联词同样带有 `entry_url`；原有字段保留。
@@ -9,7 +13,7 @@ curl --fail 'http://127.0.0.1:8080/lookup?q=huizen'
 curl --fail 'http://127.0.0.1:8080/entries/138'
 ```
 
-这两步只读取现有词库，不调用翻译、改写或 embedding 模型。语义反查仍是独立入口，默认关闭。当前仓库尚无对接这些接口的前端页面。
+这两步只读取现有词库，不调用翻译、改写或 embedding 模型。前端已对接普通查词和独立的语义反查入口。以下介绍保留的原始库模式，共用的分页、限流和错误约定同样适用于学习版。
 
 ## GET /entries/{lemma_id}
 

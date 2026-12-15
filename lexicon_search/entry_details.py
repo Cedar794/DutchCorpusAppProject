@@ -59,6 +59,11 @@ class EntryReader:
                            t.dutch as label_nl, p.gender, p.article, p.is_primary, p.needs_review
                     from public.lemma_pos_entries p join public.pos_tags t on t.tag=p.pos
                     where p.lemma_id=$1
+                      and exists (
+                        select 1 from public.senses s
+                        where s.lemma_id=p.lemma_id and s.lemma_pos_entry_id=p.id
+                          and s.review_status<>'rejected' and s.merged_into_sense_id is null
+                      )
                     order by p.is_primary desc, t.display_order nulls last, p.pos, p.id
                 """, lemma_id))
                 totals = await connection.fetchrow("""
@@ -190,6 +195,7 @@ class EntryReader:
             if isinstance(value, dict):
                 if value.get("source_id") is not None:
                     source_ids.add(value["source_id"])
+                source_ids.update(value.get("source_ids") or [])
                 for child in value.values():
                     collect(child)
             elif isinstance(value, list):

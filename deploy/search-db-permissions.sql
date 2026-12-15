@@ -47,3 +47,9 @@ drop policy if exists search_service_expression_read on public.lexical_expressio
 create policy search_service_expression_read on public.lexical_expressions
   for select to search_service_user using (review_status <> 'rejected');
 revoke execute on function public.match_senses(extensions.vector, integer, text) from public;
+do $$ begin
+  if to_regnamespace('learner') is not null then
+    grant usage on schema learner to search_service_user;
+    grant select on all tables in schema learner to search_service_user;
+  end if;
+end $$;

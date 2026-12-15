@@ -11,16 +11,18 @@ class LemmaSummary:
     lemma_norm: str
     level: int | None
     frequency: int
+    recommend: bool = True
 
 
 @dataclass(frozen=True)
 class FormSummary:
-    form_id: int
+    form_id: int | None
     form: str
     form_norm: str
     lemma: LemmaSummary
     is_canonical: bool
     frequency: int
+    recommend: bool = True
 
 
 @dataclass(frozen=True)

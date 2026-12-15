@@ -32,7 +32,10 @@ class SearchService:
         await self.repository.ping()
 
     async def entry(self, lemma_id: int, **pagination) -> dict | None:
-        return await self.repository.load_entry(lemma_id, **pagination)
+        result = await self.repository.load_entry(lemma_id, **pagination)
+        if result and result.get("edition"):
+            result["alternatives"] = self.dictionary.alternatives(result["lemma_id"], result["lemma"])
+        return result
 
     async def sense_examples(self, sense_id: int, **pagination) -> dict | None:
         return await self.repository.load_sense_examples(sense_id, **pagination)

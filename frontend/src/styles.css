@@ -343,6 +343,21 @@ svg {
   margin-top: 16px;
   line-height: 1.8;
 }
+.alternative-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.alternative-words a {
+  font-size: 14px;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .section-heading {
   font-size: 13px;
   font-weight: 600;
@@ -366,6 +381,17 @@ svg {
     italic 15px/1.8 Georgia,
     serif;
   color: #76898d;
+}
+.sense.is-matched {
+  background: linear-gradient(90deg, #eaf6f3, transparent 90%);
+  box-shadow: -12px 0 #eaf6f3, -15px 0 var(--accent);
+}
+.sense-pos {
+  display: block;
+  margin: 0 0 9px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 .labeled {
   display: flex;

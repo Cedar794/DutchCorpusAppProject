@@ -105,7 +105,7 @@ function WordLink({ item, api }) {
   return (
     <a
       className="result-link"
-      href={entryHash(item.lemma_id, api.view.q, api.mode)}
+      href={entryHash(item.lemma_id, api.view.q, api.mode, s.sense_id)}
       onClick={(e) => api.follow(item, e)}
     >
       <div className="min-w-0">
@@ -161,7 +161,22 @@ function Entry({ api }) {
             {pos.length > 0 && <span>词性：{pos.join(" · ")}</span>}
             {articles.length > 0 && <span>冠词：{articles.join(" / ")}</span>}
             {d.cefr_level && <span>{d.cefr_level}</span>}
+            {d.entry_kind === "unresolved" && <span>含义待核</span>}
           </div>
+          {!!d.alternatives?.length && (
+            <nav className="alternative-words" aria-label="同形词条">
+              <span>同一拼写也可查</span>
+              {d.alternatives.map((word) => (
+                <a
+                  key={word.lemma_id}
+                  href={entryHash(word.lemma_id, word.lemma)}
+                  lang="nl"
+                >
+                  {word.lemma}
+                </a>
+              ))}
+            </nav>
+          )}
         </header>
         <h3 className="section-heading">
           释义 <span>{d.senses?.total ?? 0} 个义项</span>
@@ -173,11 +188,22 @@ function Entry({ api }) {
           const zh = translate(s, "zh"),
             en = translate(s, "en");
           return (
-            <section className="sense" key={s.sense_id}>
+            <section
+              className={s.sense_id === api.view.matchedId ? "sense is-matched" : "sense"}
+              key={s.sense_id}
+              id={"sense-" + s.sense_id}
+            >
               <span className="sense-number">
                 {String(i + 1).padStart(2, "0")}
               </span>
               <div className="min-w-0">
+                {s.sense_id === api.view.matchedId ? (
+                  <span className="sense-pos">
+                    匹配义项{s.pos_label_zh ? " · " + s.pos_label_zh : ""}
+                  </span>
+                ) : s.pos_label_zh && pos.length > 1 && (
+                  <span className="sense-pos">{s.pos_label_zh}</span>
+                )}
                 {zh && (
                   <Label as="h3" label="中文释义" lang="zh-CN">
                     {zh}
@@ -271,7 +297,7 @@ function Entry({ api }) {
         )}
         {!!d.corpus_examples?.items?.length && (
           <Extra title="语料例句">
-            <p className="usage">来自真实语料，未按义项区分。</p>
+            <p className="usage">来自真实语料，未按义项区分。例句中可能使用变位或其他词形。</p>
             <Examples items={d.corpus_examples.items} />
             {d.corpus_examples.has_more && (
               <More api={api} group="corpus_examples">
@@ -283,6 +309,9 @@ function Entry({ api }) {
         {!!d.sources?.length && (
           <Extra title="来源与许可">
             <div className="sources">
+              {d.edition && (
+                <p>释义、译文和例句由 AI 辅助校订，部分内容经改写、合并或补充。以下列出所依据的资料及许可。</p>
+              )}
               {d.sources.map((s, i) => (
                 <p key={i}>
                   <SourceLink url={s.url}>{s.name}</SourceLink>
