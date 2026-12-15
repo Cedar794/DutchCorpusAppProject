@@ -7,11 +7,11 @@
 ### 义项定位与来源
 
 - `GET /lookup` 的 `best_match` 和 `GET /suggest` 的候选中可以有 `reading`。其中 `spelling` 是用户输入的精确拼写，`sense_id` 是对应义项。查 `Roos` 可以定位到人名。查 `belgen` 可以定位到马的含义。字段缺省时从词条开头显示。
-- 经核对的搭配使用 `match_type=phrase`，`form_id` 和 `form` 均为空。`reading.spelling` 是搭配的规范写法。`GET /entries/{lemma_id}` 的 `phrases` 列出可用于定位的搭配及 `sense_id`，词形列表不重复收录。例如查 `om de dag` 时定位到 `om` 的时间间隔用法。多词前缀可以返回同一词头下的多个搭配。
+- 经核对的搭配使用 `match_type=phrase`，`form_id` 和 `form` 均为空。`reading.spelling` 是搭配的规范写法。`GET /entries/{lemma_id}` 的 `phrases` 列出可用于定位的搭配及 `sense_id`，词形列表不重复收录。`translation_zh` 和 `translation_en` 属于该搭配，旧版次上这两个字段可缺省。例如查 `om de dag` 时定位到 `om` 的时间间隔用法。多词前缀可以返回同一词头下的多个搭配。
 - `GET /entries/{lemma_id}` 的 `readings` 返回这个词条不同于词头的拼写和对应的义项 ID、序号。`senses.items[].display_lemma` 可以是单独拼写，缺省时回退到词头。`forms.items[].sense_id` 仅用于已核对的词形定位。词形的 `lemma_pos_entry_id` 若与校订后的词性不符则为空。
 - `article` 放在名词义项上。只有同一词性的所有义项都使用相同冠词时才在 `parts_of_speech` 中显示共用值。未确认时为 `null`。同一个词形的多种角色合并在 `display_label_zh` 中。
 - `supplemental=true` 表示补充收录，项目分级为空。附加参考资料的 `source_type` 为 `reference`，`source_id` 为空。按网址去重，非空 `sense_ids` 指明适用义项。分页时合并已获取的来源。
-- `POST /semantic-search` 的 `matched_sense` 带有命中的三语释义和可选的 `display_lemma`。前端按 `sense_id` 高亮对应义项。顶层 `score` 用于排序，`matched_sense.semantic_score` 保留原余弦相似度。译义匹配的额外分值见 `matched_reason.gloss_match`。
+- `POST /semantic-search` 的 `matched_sense` 带有命中的三语释义和可选的 `display_lemma`。前端按 `sense_id` 高亮对应义项。顶层 `score` 用于排序，`matched_sense.semantic_score` 保留原余弦相似度。译义匹配的额外分值见 `matched_reason.gloss_match`。如用户描述与已收录搭配或其完整译义相符，该条结果另附 `matched_phrase`，字段为 `spelling`、`sense_id`、`translation_zh`、`translation_en`。对应单词释义仍在 `matched_sense`，两者 `sense_id` 相同。此时加分记入 `matched_reason.phrase_match`，不会重复叠加。
 
 ## 普通查词到详情
 

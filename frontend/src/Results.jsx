@@ -137,12 +137,23 @@ function KeyForms({ groups }) {
     </div>
   );
 }
+function PhraseMeaning({ phrase }) {
+  if (!phrase?.translation_zh || !phrase?.translation_en) return null;
+  return (
+    <div className="phrase-meaning">
+      <Label label="荷语搭配" lang="nl"><strong>{phrase.spelling}</strong></Label>
+      <Label label="搭配中译" lang="zh-CN">{phrase.translation_zh}</Label>
+      <Label label="搭配英译" lang="en" className="english">{phrase.translation_en}</Label>
+    </div>
+  );
+}
 function WordLink({ item, api }) {
   const s = item.matched_sense || {};
+  const phrase = item.matched_phrase;
   return (
     <a
       className="result-link"
-      href={entryHash(item.lemma_id, api.view.q, api.mode, s.sense_id)}
+      href={entryHash(item.lemma_id, api.view.q, api.mode, s.sense_id, phrase?.spelling)}
       onClick={(e) => api.follow(item, e)}
     >
       <div className="min-w-0">
@@ -150,17 +161,18 @@ function WordLink({ item, api }) {
           <h2 lang="nl">{s.display_lemma || item.lemma}</h2>
           <Level level={item.level} />
         </div>
-        {s.translation_zh && (
+        <PhraseMeaning phrase={phrase} />
+        {!phrase && s.translation_zh && (
           <Label label="中文释义" lang="zh-CN">
             {s.translation_zh}
           </Label>
         )}
-        {s.definition_nl && (
+        {!phrase && s.definition_nl && (
           <Label label="荷文释义" lang="nl">
             {s.definition_nl}
           </Label>
         )}
-        {s.translation_en && (
+        {!phrase && s.translation_en && (
           <Label label="英文释义" lang="en" className="english">
             {s.translation_en}
           </Label>
@@ -252,6 +264,7 @@ function Entry({ api }) {
                     )}
                   </span>
                 )}
+                {matched && <PhraseMeaning phrase={api.view.collocation} />}
                 {zh && (
                   <Label as="h3" label="中文释义" lang="zh-CN">
                     {zh}

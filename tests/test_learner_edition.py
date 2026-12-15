@@ -18,6 +18,7 @@ from scripts.compile_learner_edition import (
 class IndexTests(unittest.TestCase):
     def test_phrase_suggestions_share_a_lemma_but_not_their_spelling(self):
         from types import SimpleNamespace
+        from lexicon_search.meaning_match import PhraseGloss
         from lexicon_search.service import SearchService
         word = LemmaSummary(41, 'om', 'om', 1, 300)
         phrases = {'om de': 4, 'om de dag': 4, 'om de tien minuten': 4, 'om te': 3}
@@ -25,7 +26,9 @@ class IndexTests(unittest.TestCase):
             FormSummary(None, p, p, word, False, 0, is_phrase=True) for p in phrases
         ])
         self.assertEqual(len(index.suggest('om')), 1)
-        repo = SimpleNamespace(phrases={41: phrases})
+        repo = SimpleNamespace(phrases={41: {
+            p: PhraseGloss(p, sid, str(sid), None, None, None) for p, sid in phrases.items()
+        }})
         service = SearchService(index, None, repo, log_queries=False, embedding_model='', index_version='')
         import asyncio
         result = asyncio.run(service.suggest('om de'))
@@ -231,10 +234,18 @@ class CompilationTests(unittest.TestCase):
     def test_collocation_links_are_unique_and_point_at_published_meanings(self):
         path = self.base/'phrases.tsv'
         path.write_text('aanwezig zijn|1\n')
+        translations = self.base/'phrase-glosses.tsv'
+        for bad in ('', 'aanwezig zijn||be present|', 'aanwezig zijn|在场|在场|',
+                    'iets anders|其他事|something else|', 'aanwezig zijn|在场；|be present|'):
+            translations.write_text(bad+'\n')
+            with self.assertRaisesRegex(ValueError, 'collocation'):
+                self.compile()
+        translations.write_text('aanwezig zijn|在场|be present|er zijn\n')
         self.compile()
         with gzip.open(self.base/'release-1'/'edition.sql.gz', 'rt') as f:
             sql = f.read()
         self.assertIn('copy learner.phrases from stdin with (format csv);\nrelease-1,aanwezig zijn,1\n', sql)
+        self.assertIn('release-1,aanwezig zijn,在场,be present,er zijn', sql)
         for bad in ('zijn|1', 'aanwezig zijn|2', 'aanwezig zijn|3', 'aanwezig zijn|4',
                     'aanwezig zijn|5', 'aanwezig  zijn|1', 'aanwezig zijn|1\nAanwezig zijn|1',
                     "met z’n vieren|1\nmet z'n vieren|1", '荷兰语 zijn|1'):
@@ -363,6 +374,32 @@ class MeaningMatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(gloss_boost('bedrag dat je betaalt voor geleend geld', loan), .05)
         self.assertEqual(gloss_boost('geen geld dat je betaalt voor een lening', loan), 0)
         self.assertEqual(gloss_boost('a person who does something', loan), 0)
+
+    async def test_exact_phrase_beats_a_similar_but_incorrect_frequency(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from lexicon_search.meaning_match import PhraseGloss, build_phrase_index
+        from lexicon_search.models import SemanticCandidate
+        from lexicon_search.semantic import SemanticSearchEngine
+        p = PhraseGloss('om de dag', 1, 'om-hash', '每隔一天（即每两天一次）', 'every other day',
+                        'een dag wel en een dag niet')
+        repo = SimpleNamespace(edition='nl-test', phrase_index=build_phrase_index([p]),
+                               match_senses=AsyncMock(return_value=[
+                                   SemanticCandidate(1, 41, 'om', 1, 'met tussenpozen',
+                                                     '每隔……', 'at intervals of', .34, 51000),
+                                   SemanticCandidate(2, 77, 'dagelijks', 1, 'elke dag',
+                                                     '每天', 'every day', .63, 51000),
+                               ]))
+        engine = SemanticSearchEngine(SimpleNamespace(embed_text=AsyncMock(return_value=[.5]*1024)),
+                                      repo, 'learner-v1')
+        for q in ('每隔一天', 'Every other day', 'één dag wel en één dag niet', 'om de dag'):
+            result = (await engine.search(q, 1))['results'][0]
+            self.assertEqual(result['matched_phrase'], p.public())
+            self.assertEqual(result['matched_sense']['translation_zh'], '每隔……')
+            self.assertEqual(repo.match_senses.await_args.kwargs['gloss_hashes'], ('om-hash',))
+            self.assertAlmostEqual(sum(result['matched_reason'].values()), result['score'], places=5)
+        for q in ('每天', 'every day', 'not every other day', '不是每隔一天'):
+            self.assertNotIn('matched_phrase', (await engine.search(q, 1))['results'][0])
 
     async def test_exact_equivalent_survives_rewrite_and_absent_approximate_result(self):
         from unittest.mock import AsyncMock

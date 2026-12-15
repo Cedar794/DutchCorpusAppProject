@@ -23,9 +23,10 @@ function cacheSet(cache, key, value, max) {
   cache.set(key, value);
   if (cache.size > max) cache.delete(cache.keys().next().value);
 }
-export function entryHash(id, q, mode = "lookup", senseId = null) {
+export function entryHash(id, q, mode = "lookup", senseId = null, phrase = null) {
   const params = new URLSearchParams({ q, mode });
   if (senseId) params.set("sense", String(senseId));
+  if (phrase) params.set("phrase", phrase);
   return "#/woord/" + id + "?" + params;
 }
 const queryHash = (mode, q) =>
@@ -177,6 +178,7 @@ export function useDictionary() {
     replace = false,
     back = null,
     senseId = null,
+    phrase = null,
   ) {
     updateMode(kind);
     updateQuery(q);
@@ -188,14 +190,16 @@ export function useDictionary() {
       if (signal.aborted) return;
       const term = q || data.lemma;
       updateQuery(term);
-      const selectedId = senseId || (kind === "lookup" &&
+      const phraseText = phrase || (kind === "lookup" && term.trim());
+      const collocation = data.phrases?.find((x) =>
+        x.spelling === phraseText && (!senseId || x.sense_id === senseId));
+      const selectedId = senseId || collocation?.sense_id || (kind === "lookup" &&
         (data.readings?.find((x) => x.spelling === term.trim())?.sense_id ||
-          data.phrases?.find((x) => x.spelling === term.trim())?.sense_id ||
           data.forms?.items?.find((x) => x.form === term.trim())?.sense_id));
       const matched = data.senses.items.find((s) => s.sense_id === selectedId);
       save(
-        { kind: "entry", data, q: term, mode: kind, back, matchedId: matched?.sense_id },
-        entryHash(id, term, kind, matched?.sense_id),
+        { kind: "entry", data, q: term, mode: kind, back, matchedId: matched?.sense_id, collocation },
+        entryHash(id, term, kind, matched?.sense_id, collocation?.spelling),
         replace,
       );
       window.scrollTo(0, 0);
@@ -229,14 +233,15 @@ export function useDictionary() {
       if (signal.aborted) return;
       if (kind === "lookup" && data.best_match) {
         const matchedId = data.best_match.reading?.sense_id;
+        const collocation = data.best_match.match_type === "phrase" ? data.best_match.reading : null;
         const entry = await request(
           `/entries/${data.best_match.lemma_id}?sense_limit=${matchedId ? 50 : 10}&example_limit=3`,
           { signal },
         );
         if (signal.aborted) return;
         save(
-          { kind: "entry", data: entry, q, mode: kind, back: null, matchedId },
-          entryHash(entry.lemma_id, q, kind, matchedId),
+          { kind: "entry", data: entry, q, mode: kind, back: null, matchedId, collocation },
+          entryHash(entry.lemma_id, q, kind, matchedId, collocation?.spelling),
         );
       } else
         save(
@@ -396,6 +401,7 @@ export function useDictionary() {
       false,
       r.view?.kind === "semantic" ? location.hash : null,
       item.matched_sense?.sense_id,
+      item.matched_phrase?.spelling,
     );
   }
   function route() {
@@ -420,7 +426,7 @@ export function useDictionary() {
     updateMode(kind);
     updateQuery(p.get("q") || "");
     updateView(null);
-    if (id) openEntry(id[1], r.query, kind, true, null, Number(p.get("sense")) || null);
+    if (id) openEntry(id[1], r.query, kind, true, null, Number(p.get("sense")) || null, p.get("phrase"));
     else if (path === "/zoeken" && r.query) search();
   }
   useEffect(() => {

@@ -18,6 +18,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lexicon_search.db import Database
 from lexicon_search.dictionary import DictionaryIndex
+from lexicon_search.meaning_match import phrase_key
 from lexicon_search.repositories import SearchRepository
 from lexicon_search.service import SearchService
 
@@ -134,6 +135,7 @@ async def validate(db, options):
               (select count(*) from learner.readings where edition=$1) readings,
               (select count(*) from learner.form_senses where edition=$1) form_senses,
               (select count(*) from learner.phrases where edition=$1) phrases,
+              (select count(*) from learner.phrase_glosses where edition=$1) phrase_glosses,
               (select count(*) from learner.articles where edition=$1) articles,
               (select count(*) from learner.citations where edition=$1) citations,
               (select count(*) from learner.meanings m where edition=$1 and not exists
@@ -172,6 +174,10 @@ async def validate(db, options):
                     and all(f['form'] != spelling for f in entry['forms']['items']),
                     ('collocation', spelling, lid))
             report['phrases'] += 1
+            if phrase.get('translation_zh') and phrase.get('translation_en'):
+                report['phrase_glosses'] += 1
+                match = repo.phrase_index[phrase_key(spelling)][phrase['sense_id']]
+                require(match.public() == phrase, ('wrong phrase gloss', spelling, lid))
         for form in entry['forms']['items']:
             sid = form.get('sense_id')
             if sid is not None:
@@ -209,7 +215,8 @@ async def validate(db, options):
     for old, current in aliases.items():
         linked = await service.entry(old)
         require(linked['requested_lemma_id'] == old and linked['lemma_id'] == current, ('redirect',old))
-    for k in ('meanings','corpus','expressions','articles','readings','form_senses','phrases','citations','supplemental'):
+    for k in ('meanings','corpus','expressions','articles','readings','form_senses','phrases','phrase_glosses',
+              'citations','supplemental'):
         require(report[k] == totals[k], (k,report[k],totals[k]))
     if not options.skip_links:
         for j, (sid, target) in enumerate(source_senses):

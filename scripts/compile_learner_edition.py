@@ -397,6 +397,16 @@ def compile_edition(base, edition, draft):
                 or MARKER.search(phrase)):
             raise ValueError(f'Invalid collocation {phrase}/{sid}')
         phrases[key] = (edition, phrase, sid)
+    phrase_glosses = {}
+    for phrase, zh, en, nl in read_lines(base / 'phrase-glosses.tsv'):
+        fields = (zh, en, nl)
+        if (phrase in phrase_glosses or not HAN.search(zh) or not en or HAN.search(en + nl)
+                or MARKER.search('|'.join(fields)) or any(s != clean(s) or len(s) > 512 for s in fields)
+                or any(not p.strip() for s in fields if s for p in re.split('[;；]', s))):
+            raise ValueError(f'Invalid collocation translation {phrase}')
+        phrase_glosses[phrase] = (edition, phrase, zh, en, nl or None)
+    if phrase_glosses.keys() != {phrase for _, phrase, _ in phrases.values()}:
+        raise ValueError('Each collocation must have a matching translation')
     corpus = []
     for eid, (lid, zh) in keyed(base / 'corpus.tsv', 2).items():
         lid = int(lid)
@@ -449,6 +459,7 @@ def compile_edition(base, edition, draft):
             ('form_additions', supplements),
             ('form_senses', [(edition, lid, form, sid) for (lid, form), sid in form_senses.items()]),
             ('phrases', phrases.values()),
+            ('phrase_glosses', phrase_glosses.values()),
             ('corpus', corpus), ('expressions', expressions),
             ('redirects', [(edition, lid, other, sid) for lid, (other, sid) in aliases.items()])
         ]:
@@ -458,7 +469,8 @@ def compile_edition(base, edition, draft):
         # The activation checks join all these tables. Old pg_stats from a
         # small pilot can otherwise cause a quadratic nested loop on first load.
         for name in ('words', 'meanings', 'decisions', 'forms', 'form_additions',
-                     'corpus', 'expressions', 'redirects', 'citations', 'articles', 'readings', 'form_senses', 'phrases'):
+                     'corpus', 'expressions', 'redirects', 'citations', 'articles', 'readings',
+                     'form_senses', 'phrases', 'phrase_glosses'):
             print(f'analyze learner.{name};', file=f)
         print('commit;', file=f)
     with gzip.open(out / 'inputs.jsonl.gz', 'wt', encoding='utf8') as f:

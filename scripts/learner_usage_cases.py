@@ -119,6 +119,8 @@ COLLOCATIONS = (
     ("met z'n vieren", 'vieren', '四个人'), ('arm aan', 'arm', '含量低'),
     ('tijd in beslag nemen', 'beslag', '占用'), ('in de week zetten', 'week', '浸泡'),
     ('in dit opzicht', 'opzicht', '方面'), ('geen hout snijden', 'snijden', '说不通'),
+    ('plat praten', 'plat', '口音'), ('erin slagen', 'slagen', '成功'),
+    ('om de trein te halen', 'om', '为了'), ('om de andere dag', 'om', '每隔'),
 )
 
 
@@ -189,6 +191,8 @@ async def verify_usage(service):
     for phrase, target, meaning in COLLOCATIONS:
         hit = (await service.lookup(phrase))['best_match']
         check(hit and hit['lemma'] == target and hit['match_type'] == 'phrase', phrase, 'collocation')
+        check(hit['reading'].get('translation_zh') and hit['reading'].get('translation_en'),
+              phrase, 'collocation translation')
         entry = await service.entry(hit['lemma_id'], sense_limit=50)
         check(any(s['sense_id'] == hit['reading']['sense_id'] and meaning in s['translation_zh']
                   for s in entry['senses']['items']), phrase, 'sense of usage')

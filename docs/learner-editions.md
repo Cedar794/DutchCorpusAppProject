@@ -18,6 +18,7 @@
 - `articles.tsv` 按义项 ID 和冠词排列。仅给已核实的名词填 `de`、`het` 或 `de / het`。`readings.tsv` 按义项 ID 和该义项特有的拼写排列，例如河名 `IJzer`。
 - `form-senses.tsv` 存放词头 ID、词形和义项 ID。只给有明确证据的词形加定位。`Belgen` 和 `belgen` 可以在同一词条分别定位。一个词形在同一词头下只能关联一个义项，必须是公开词形。一般变位无需填入。
 - `phrases.tsv` 每行记录一个多词查询和目标义项 ID。仅收录校订过的搭配及用法片段。条目必须能在公开义项的例句或用法中解释，不能占用词头、已收拼写或词形。拼写忽略大小写，直引号与弯引号视为同一撇号。
+- `phrase-glosses.tsv` 按原搭配、中文译义、英文译义、可选的荷语近义表达排列。中英文是整个搭配的译义。多种说法用分号分隔。编译时逐项核对搭配和译文，可用于反查的荷语表达仅进入搜索索引。
 - `references.tsv` 按词头 ID、标题、HTTPS 地址和适用的义项 ID 列表排列。多个 ID 用逗号隔开，空列表表示词条级参考资料。资料只作考证，保留原始数据来源及其许可。
 
 语言内容由编辑逐条判断，脚本执行归并、格式规范化、完整性检查和序列化。保留原审核状态和来源。新增、改写的译文不会自动标为人工终审。只在查证全称后才可解除未知缩写状态。
@@ -36,7 +37,7 @@ python scripts/build_learner_vectors.py "$dir/inputs.jsonl.gz" "$CACHE" "$dir/ve
 
 检查草稿的 `issues.tsv` 和 `review.jsonl`。正式编译会拒绝未覆盖、重复、越界、错挂及不符合语言检查的记录。每次发布选用新的版次名。向量工具默认只检查缺口，真实调用需在有共享预算台账和合法服务配置的环境加入 `--execute`。只为模型和内容哈希尚无缓存的输入调用模型。维度为 1024，模型为 `text-embedding-v4`。预算不足或响应缺少可核实的用量时停止。不要新建台账绕开额度。
 
-1. 首次部署按顺序执行 `supabase/migrations/20261215080000_learner_editions.sql` 和 `supabase/migrations/20261215110000_learner_references.sql`。已经部署第一版的库只需应用后续迁移。两份脚本分别使用 `psql --single-transaction -v ON_ERROR_STOP=1` 执行。确认服务角色拥有读取权限、不能写入学习版或切换版次。通过带 `ON_ERROR_STOP=1` 的 psql 导入解压后的 `edition.sql.gz`。导入包内含事务。
+1. 首次部署按时间顺序执行 `supabase/migrations/` 下的 `20261215080000_learner_editions.sql`、`20261215110000_learner_references.sql` 和 `20261215124000_learner_phrase_glosses.sql`。已有部署只需应用相应的后续迁移。每份脚本分别使用 `psql --single-transaction -v ON_ERROR_STOP=1` 执行。确认服务角色拥有读取权限、不能写入学习版或切换版次。通过带 `ON_ERROR_STOP=1` 的 psql 导入解压后的 `edition.sql.gz`。导入包内含事务。
 2. 校验向量文件的校验和与行数。在同一事务中建立临时表 `incoming (like learner.vectors)`，通过 `COPY incoming FROM STDIN WITH (FORMAT csv)` 导入解压后的向量。逐一核对模型及该版非空 `text_hash` 集合，双向差集必须为空。调用 `insert into learner.vectors select * from incoming on conflict do nothing`，提交后更新统计信息。保留前几版的向量供回退使用。
 3. 在管理角色的事务中运行 `select learner.activate('版次名')` 后回滚以验证一致性。将 `DATABASE_URL` 指向相同数据库的只读服务角色，执行 `python scripts/verify_learner_edition.py "$EDITION" --candidate`。该命令逐词查词、检查翻页和旧例句链接，并从数据库抽取实际向量核对。加 `--usage` 可额外验证 88 个词条的固定链接和关键释义，以及大小写、词形定位、同形词入口和搭配联想。变动内容须同步复核相应测试用例。期间不调用外部模型。没有 `--candidate` 时验证当前启用版次。
 4. 发布匹配的后端代码和前端静态资源。在事务中调用 `learner.activate` 并提交，将服务配置的 `SEARCH_INDEX_VERSION` 设为 `learner-v1`，重启服务。检查内部健康状态以及公网查词、详情、例句、联想和按意思找词。对照语义卡片和详情页中的义项 ID、三语字段及例句。
@@ -46,5 +47,6 @@ python scripts/build_learner_vectors.py "$dir/inputs.jsonl.gz" "$CACHE" "$dir/ve
 
 - 词性由全部可展示义项按顺序去重得到。详情页通过 `pos_label_zh` 标出多词性词的每个义项。多页词条的总词性不随页码改变。
 - 同形词、变位和历史误拼分别处理。准确词头优先，其他经审核的同形读法放在 `alternatives` 中。未确认的缩写仍可按原输入查询，不参加推荐和向量检索。词表原分级保留在 `project_level`，仅普通词将其用作前台的 `level`。
+- 输入完整搭配的译义或已核实的近义说法时，查询会把对应义项放入候选集。命中时额外提供 `matched_phrase`，与 `matched_sense` 的词头释义分开。`matched_reason.phrase_match` 记录该次加分。该规则只做完整表达匹配，不以单个关键词推断整个搭配。
 - 语义检索用原查询检索已发布中英译义的反向索引，将完全匹配的条目与向量近邻一起排序。模型的改写不替换原词匹配。相同译义、完整词组、中文短语提供有限加权。对于中文长描述和英语、荷兰语的多词描述，降低词频、分级和单个线索词的权重。连续命中释义中的实词短语可获得加分。带否定词的描述停用片段加权。保留原余弦相似度，额外分值记录在 `matched_reason.gloss_match`。结果链接的 `sense` 参数用于加载、定位并标记命中义项。
 - 补充语料例句带有翻译，仍然属于词头级材料，不能当作已消歧例句。访问合并前的例句 URL 时，响应同时包含原请求 ID 和正式义项 ID。撤下的义项返回 404。

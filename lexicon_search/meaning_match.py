@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 import re
 
 from lexicon_search.models import SemanticCandidate
@@ -23,6 +24,47 @@ _GENERIC = frozenset("about animal being could iemand iets mensen person small s
 
 def gloss_key(value: str) -> str:
     return normalize_query(value).strip(_EDGE)
+
+
+@dataclass(frozen=True)
+class PhraseGloss:
+    spelling: str
+    sense_id: int
+    text_hash: str
+    zh: str | None
+    en: str | None
+    equivalents_nl: str | None
+
+    def public(self) -> dict:
+        item = {"spelling": self.spelling, "sense_id": self.sense_id}
+        if self.zh and self.en:
+            item.update(translation_zh=self.zh, translation_en=self.en)
+        return item
+
+
+def phrase_key(value: str) -> str:
+    # A stressed numeral and the unstressed spelling occur in descriptions
+    # of time intervals. Preserve other accents and punctuation in the lookup.
+    return re.sub(r"\béén\b", "een", gloss_key(value).replace("’", "'"))
+
+
+def build_phrase_index(phrases) -> dict[str, dict[int, PhraseGloss]]:
+    """Index only complete, checked expressions. Never extrapolate from a token."""
+    direct, equivalents = defaultdict(dict), defaultdict(dict)
+    for item in phrases:
+        if not item.zh or not item.en:
+            continue
+        direct[phrase_key(item.spelling)][item.sense_id] = item
+        for lang, field in (("zh", item.zh), ("en", item.en), ("nl", item.equivalents_nl or "")):
+            for part in _SEPARATOR.split(field):
+                key = phrase_key(part)
+                if key and (lang != "nl" or " " in key):
+                    equivalents[key].setdefault(item.sense_id, item)
+                if lang == "zh" and "（" in key:
+                    plain = _QUALIFIER.sub("", key).strip()
+                    if len(plain) >= 3 and _ZH.fullmatch(plain):
+                        equivalents[plain].setdefault(item.sense_id, item)
+    return {**equivalents, **direct}
 
 
 def is_description(query: str) -> bool:

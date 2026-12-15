@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from lexicon_search.meaning_match import gloss_boost, gloss_key, is_description
+from lexicon_search.meaning_match import gloss_boost, gloss_key, is_description, phrase_key
 from lexicon_search.models import SemanticCandidate
 from lexicon_search.scoring import semantic_score
 from lexicon_search.query_rewrite import PROMPT_VERSION, RewriteResult
@@ -42,7 +42,9 @@ class SemanticSearchEngine:
         # Consult the original, unrewritten text so an exact translation cannot
         # disappear during rewriting. Keep the model request count unchanged.
         index = getattr(self.repository, "gloss_index", {})
-        hashes = index.get(gloss_key(query), ())[:50]
+        phrases = getattr(self.repository, "phrase_index", {}).get(phrase_key(query), {})
+        hashes = tuple(dict.fromkeys([p.text_hash for p in phrases.values()]
+                                     + list(index.get(gloss_key(query), ()))))[:50]
         candidates = await self.repository.match_senses(
             embedding=embedding,
             **({"gloss_hashes": hashes} if hashes else {}),
@@ -59,13 +61,14 @@ class SemanticSearchEngine:
                 level=candidate.level,
                 description=description,
             )
-            boost = gloss_boost(query, candidate) if learner else 0.0
+            phrase = phrases.get(candidate.sense_id)
+            boost = 0.55 if phrase else (gloss_boost(query, candidate) if learner else 0.0)
             score = breakdown.score + boost
             existing = by_lemma.get(candidate.lemma_id)
             if existing is None or score > existing[1]:
                 reasons = dict(breakdown.reasons)
                 if boost:
-                    reasons["gloss_match"] = boost
+                    reasons["phrase_match" if phrase else "gloss_match"] = boost
                 by_lemma[candidate.lemma_id] = (candidate, score, reasons)
 
         ordered = sorted(by_lemma.values(), key=lambda item: (-item[1], item[0].lemma))[:limit]
@@ -77,6 +80,8 @@ class SemanticSearchEngine:
                     "lemma": candidate.lemma,
                     "level": candidate.level,
                     "score": round(score, 6),
+                    **({"matched_phrase": phrases[candidate.sense_id].public()}
+                       if candidate.sense_id in phrases else {}),
                     "matched_sense": {
                         "sense_id": candidate.sense_id,
                         **({"display_lemma": candidate.reading} if candidate.reading else {}),

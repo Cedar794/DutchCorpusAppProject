@@ -410,6 +410,11 @@ svg {
   font-size: 12px;
   font-weight: 600;
 }
+.sense .phrase-meaning {
+  padding-bottom: 6px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #c5dcd8;
+}
 .labeled {
   display: flex;
   align-items: baseline;

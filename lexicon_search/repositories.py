@@ -6,7 +6,7 @@ from typing import Any
 from lexicon_search.db import Database, vector_literal
 from lexicon_search.entry_details import EntryReader
 from lexicon_search.learner import LearnerReader
-from lexicon_search.meaning_match import build_gloss_index
+from lexicon_search.meaning_match import PhraseGloss, build_gloss_index, build_phrase_index
 from lexicon_search.normalization import normalize_query
 from lexicon_search.models import (
     FormSummary,
@@ -26,7 +26,8 @@ class SearchRepository:
         self.words: dict[int, LemmaSummary] = {}
         self.gloss_index: dict[str, tuple[str, ...]] = {}
         self.readings: dict[tuple[int, str], int] = {}
-        self.phrases: dict[int, dict[str, int]] = {}
+        self.phrases: dict[int, dict[str, PhraseGloss]] = {}
+        self.phrase_index: dict[str, dict[int, PhraseGloss]] = {}
         self.reader = EntryReader(database)
 
     async def load_entry(self, lemma_id: int, **pagination) -> dict | None:
@@ -177,19 +178,22 @@ class SearchRepository:
         """, edition):
             readings[r["lemma_id"], r["spelling"]] = r["sense_id"]
         self.readings = readings
-        phrases: dict[int, dict[str, int]] = {}
+        phrases: dict[int, dict[str, PhraseGloss]] = {}
         for r in await connection.fetch("""
-            select m.lemma_id,p.phrase,p.sense_id
+            select m.lemma_id,p.phrase,p.sense_id,m.text_hash,g.zh,g.en,g.equivalents_nl
             from learner.phrases p join learner.meanings m using (edition,sense_id)
-            where p.edition=$1 and m.text_hash is not null order by m.ordinal,p.phrase
+            left join learner.phrase_glosses g on g.edition=p.edition and g.phrase=p.phrase
+            where p.edition=$1 and m.text_hash is not null order by m.ordinal,p.phrase,m.sense_id
         """, edition):
             word = words.get(r["lemma_id"])
             if word and word.recommend:
                 phrase = r["phrase"]
-                phrases.setdefault(word.lemma_id, {})[phrase] = r["sense_id"]
+                phrases.setdefault(word.lemma_id, {})[phrase] = PhraseGloss(
+                    phrase, r["sense_id"], r["text_hash"], r["zh"], r["en"], r["equivalents_nl"])
                 forms.append(FormSummary(None, phrase, normalize_query(phrase), word, False, 0,
                                          is_phrase=True))
         self.phrases = phrases
+        self.phrase_index = build_phrase_index(p for group in phrases.values() for p in group.values())
         self.gloss_index = build_gloss_index(await connection.fetch("""
             select m.zh,m.en,m.text_hash
             from learner.meanings m join learner.words w using (edition,lemma_id)

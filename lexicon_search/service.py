@@ -36,8 +36,7 @@ class SearchService:
         if result and result.get("edition"):
             result["alternatives"] = self.dictionary.alternatives(result["lemma_id"], result["lemma"])
             result["phrases"] = [
-                {"spelling": phrase, "sense_id": sid}
-                for phrase, sid in getattr(self.repository, "phrases", {}).get(result["lemma_id"], {}).items()
+                p.public() for p in getattr(self.repository, "phrases", {}).get(result["lemma_id"], {}).values()
             ]
         return result
 
@@ -47,9 +46,9 @@ class SearchService:
     def _match(self, candidate, query):
         item = candidate.to_public_dict()
         phrase = item.get("form")
-        sid = getattr(self.repository, "phrases", {}).get(item["lemma_id"], {}).get(phrase)
-        if sid is not None:
-            item.update(form=None, match_type="phrase", reading={"spelling": phrase, "sense_id": sid})
+        collocation = getattr(self.repository, "phrases", {}).get(item["lemma_id"], {}).get(phrase)
+        if collocation is not None:
+            item.update(form=None, match_type="phrase", reading=collocation.public())
             return item
         written = query.strip()
         sid = getattr(self.repository, "readings", {}).get((item["lemma_id"], written))
