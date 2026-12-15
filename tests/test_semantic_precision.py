@@ -89,6 +89,25 @@ class PrecisionTests(unittest.IsolatedAsyncioTestCase):
                 for i in range(10)]
         self.assertEqual(len(phrase_options("living at home", build_phrase_index(many))), 5)
 
+    async def test_incidental_words_only_propose_expressions_to_the_original_query(self):
+        for query, meaning, spelling, rejected in [
+            ("我其实不太清楚", "我不太清楚", "dat weet ik niet precies", "我并非不太清楚"),
+            ("在某个截止日期之前", "在截止日期之前", "voor de deadline", "在某个截止日期之后"),
+            ("我实际上受够了", "我受够了", "ik ben het zat", "我几乎受够了"),
+        ]:
+            phrase = PhraseGloss(spelling, 11, "h11", meaning, "equivalent", None)
+            selector = AsyncMock(return_value=(phrase,))
+            client = engine([sense(11, "woord", "释义", "word", .25)],
+                            phrases=[phrase], selector=selector)
+            response = await search(client, query)
+            self.assertEqual(selector.await_args.args, (query, [phrase]))
+            hit, = response["results"]
+            self.assertEqual(hit["matched_phrase"], phrase.public())
+            self.assertNotIn("phrase_match", hit["matched_reason"])
+            self.assertFalse(phrase_options(rejected, client.repository.phrase_index))
+            selector.return_value = None
+            self.assertFalse((await search(client, query))["results"])
+
     def test_rewrite_must_preserve_approximation_and_frequency(self):
         for original, changed in [("几乎免费", "免费"), ("很少发生", "发生"),
                                   ("almost free", "free"), ("bijna nooit", "nooit"),

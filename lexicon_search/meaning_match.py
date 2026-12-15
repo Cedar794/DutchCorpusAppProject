@@ -16,6 +16,11 @@ _SEPARATOR = re.compile("[;；]")
 _EDGE = " \t\n.。!?？！“”\""
 _LANGUAGE_LABEL = re.compile(r"[（(](?:英语|英文|法语|德语|西班牙语)(?:引词|词|介词|称谓)?[）)]")
 _HAN_CHAR = re.compile(r"[\u3400-\u9fff]")
+_HAN_TRIGRAM = re.compile(r"(?=([\u3400-\u9fff]{3}))")
+# Optional sentence adverbs after a pronoun and an indefinite classifier
+# after a preposition can interrupt a published Chinese expression. This
+# variant is for candidate discovery only. Never change the literal key.
+_INCIDENTAL = re.compile(r"(?<=[我你您他她它们])(?:其实|实际上|的确)|(?<=[在到从])某个")
 _OBJECT = re.compile(r"[\u3400-\u9fff]{1,6}")
 _CATEGORY_END = re.compile(r"的(?:工具|动物|人|东西|地方|器具|动词|名词|形容词)$")
 _WORD = re.compile(r"[^\W\d_\u3400-\u9fff]+")
@@ -82,12 +87,14 @@ def phrase_options(key: str, index: dict[str, dict[int, PhraseGloss]]) -> tuple[
     """
     if not key or key in index:
         return ()
+    variant = _INCIDENTAL.sub("", key)
     matches = {}
     for term, entries in index.items():
-        if term not in key:
+        if term not in key and term not in variant:
             continue
         if _HAN_CHAR.search(term):
-            if len(_HAN_CHAR.findall(term)) < 3:
+            # A span of three characters must still occur uninterrupted.
+            if not any(part in key for part in _HAN_TRIGRAM.findall(term)):
                 continue
         elif (" " not in term or not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", key)):
             continue
