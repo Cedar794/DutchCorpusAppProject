@@ -131,6 +131,14 @@ SAME_SPELLING = {
     'bevatten': 'bevat', 'bewegen': 'bewogen',
 }
 COLLOCATIONS = (
+    ('een abonnement nemen', 'abonnement', '订阅'), ('de sleutel tot succes', 'sleutel', '关键'),
+    ('voor het ontbijt', 'ontbijt', '早餐'), ('na het ontbijt', 'ontbijt', '早餐'),
+    ('voor de lunch', 'lunch', '午餐'), ('na de lunch', 'lunch', '午餐'),
+    ('voor het avondeten', 'avondeten', '晚餐'), ('na het avondeten', 'avondeten', '晚餐'),
+    ('na een tijdje', 'na', '之后'), ('over een tijdje', 'over', '再过'),
+    ('voor de deadline', 'voor', '之前'), ('na de deadline', 'na', '之后'),
+    ('na het eten', 'na', '之后'), ('na de afgesproken tijd', 'na', '之后'),
+    ('nadat er iets is gebeurd', 'nadat', '之后'), ('geen tijd hebben', 'tijd', '可用的时间'),
     ('boodschappen doen', 'boodschap', '食品杂货'), ('een boodschap doen', 'boodschap', '差事'),
     ('zou u mij kunnen helpen', 'zullen', '委婉'), ('zullen we', 'zullen', '提议'),
     ('je hoeft niet te komen', 'hoeven', '需要'), ('je mag niet komen', 'mogen', '获准'),
@@ -151,7 +159,7 @@ COLLOCATIONS = (
     ('dank jullie wel', 'dankjulliewel', '谢谢你们'), ('tot ziens', 'ziens', '再见'),
     ('graag gedaan', 'graag', '乐意'), ('op tijd', 'tijd', '时刻'),
     ('goede morgen', 'morgen', '早晨'), ('te laat', 'laat', '很晚'),
-    ('voordat er iets gebeurt', 'voordat', '之前'), ('over drie dagen', 'over', '之后'),
+    ('voordat er iets gebeurt', 'voordat', '之前'), ('over drie dagen', 'over', '再过'),
     ('binnen drie dagen', 'binnen', '时间内'), ('ergens achter komen', 'erachter komen', '发现'),
     ('in de weer zijn', 'weer', '忙碌'), ('aanstaande vrijdag', 'aanstaande', '即将'),
     ('het vervelende', 'vervelend', '麻烦'), ('op de kleintjes letten', 'kleintje', '小额'),
@@ -191,8 +199,38 @@ async def check_auxiliary_and_corpus(service):
     check(len(set(translations)) == 1, 'kennissen', 'conflicting translations of shared example')
 
 
+async def check_definition_scope(service):
+    # Keep the right to use a service distinct from the pass shown at the door.
+    # These stable links also exercise older example IDs after a correction.
+    cases = {
+        7958: (
+            (23424, '订阅', 'publication', 'tijdschrift', 161, '报纸'),
+            (23425, '使用权', 'service', 'recht om', 9359, '套餐'),
+            (8092, '通票', 'pass', 'als abonnee', 41023, '通票'),
+        ),
+        552: ((19071, '关键', 'crucial factor', 'begrijpen of te bereiken', 25528, '关键'),),
+        295: (
+            (26045, '身份证件', 'identity document', 'wie je bent', 13372, '身份证件'),
+            (17055, '休假证', 'leave pass', 'verlofpas', 24756, '休假证'),
+        ),
+        11467: ((4419, '登记记录', 'registration record', 'vermelding', 23512, '登记记录'),),
+    }
+    for lid, readings in cases.items():
+        entry = await service.entry(lid, sense_limit=50, example_limit=20)
+        by_id = {s['sense_id']: s for s in entry['senses']['items']}
+        for sid, zh, en, nl, eid, translation in readings:
+            s = by_id.get(sid)
+            check(s and zh in s['translation_zh'] and en in s['translation_en']
+                  and nl in s['definition_nl'], sid, 'definition scope')
+            check(any(translation in t['translation'] for e in s['examples']['items']
+                      if e['example_id'] == eid for t in e['translations'] if t['lang'] == 'zh'),
+                  eid, 'example and meaning disagree')
+    return sum(map(len, cases.values()))
+
+
 async def verify_usage(service):
     await check_auxiliary_and_corpus(service)
+    scope_cases = await check_definition_scope(service)
     tested = set()
     for line in CASES:
         key, word, tags, *terms = line.split()
@@ -342,5 +380,6 @@ async def verify_usage(service):
     shopping = (await service.suggest('boodschappen d', 10))['suggestions']
     check(any((s.get('reading') or {}).get('spelling') == 'boodschappen doen'
               for s in shopping), 'boodschappen doen', 'missing phrase suggestion')
-    return {'usage_cases': len(tested), 'linked_forms': len(INFLECTIONS), 'month_routes': 2, 'weekday_routes': 2,
+    return {'usage_cases': len(tested), 'scope_cases': scope_cases,
+            'linked_forms': len(INFLECTIONS), 'month_routes': 2, 'weekday_routes': 2,
             'alternative_links': len(MULTI), 'shared_form_cases': len(shared) + len(separate), 'usage_phrases': len(COLLOCATIONS)}

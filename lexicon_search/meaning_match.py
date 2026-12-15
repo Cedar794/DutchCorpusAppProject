@@ -42,6 +42,7 @@ class PhraseGloss:
     zh: str | None
     en: str | None
     equivalents_nl: str | None
+    aliases: tuple[str, ...] = ()
 
     def public(self) -> dict:
         item = {"spelling": self.spelling, "sense_id": self.sense_id}
@@ -66,6 +67,10 @@ def build_phrase_index(phrases) -> dict[str, dict[int, PhraseGloss]]:
         if not item.zh or not item.en:
             continue
         direct[phrase_key(item.spelling)][item.sense_id] = item
+        for alias in item.aliases:
+            key = phrase_key(alias)
+            if key:
+                equivalents[key].setdefault(item.sense_id, item)
         for lang, field in (("zh", item.zh), ("en", item.en), ("nl", item.equivalents_nl or "")):
             for part in _SEPARATOR.split(field):
                 key = phrase_key(part)

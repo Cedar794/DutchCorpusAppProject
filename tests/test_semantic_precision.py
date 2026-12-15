@@ -36,6 +36,41 @@ async def search(e, q, limit=10):
 
 
 class PrecisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_time_alias_keeps_the_preposition_even_on_the_same_meal_sense(self):
+        before = PhraseGloss("voor het avondeten", 9, "h9", "晚饭前", "before dinner", None,
+                             ("吃晚饭前",))
+        after = PhraseGloss("na het avondeten", 9, "h9", "晚饭后", "after dinner", None,
+                            ("吃完晚饭后",))
+        client = engine([sense(9, "avondeten", "晚餐", "dinner")],
+                        phrases=[before, after], status="disabled")
+        for phrase in (before, after):
+            for query in (phrase.spelling, phrase.en, phrase.zh, *phrase.aliases):
+                hit, = (await search(client, query))["results"]
+                self.assertEqual(hit["matched_phrase"], phrase.public())
+                self.assertEqual(hit["matched_sense"]["sense_id"], 9)
+        client.rewriter.select_senses.assert_not_awaited()
+
+    async def test_before_and_after_share_neither_aliases_nor_entry_senses(self):
+        before = PhraseGloss("voor de deadline", 8, "h8", "在截止日期之前", "before the deadline", None,
+                             ("在截止日期前", "在截止时间之前", "在某个截止日期之前"))
+        after = PhraseGloss("na de deadline", 9, "h9", "在截止日期之后", "after the deadline", None,
+                            ("在截止日期后", "在截止时间之后", "在某个截止日期之后", "past the deadline"))
+        hits = [sense(8, "voor", "之前", "before"), sense(9, "na", "之后", "after")]
+        client = engine(hits, phrases=[before, after])
+        for phrase in (before, after):
+            for alias in phrase.aliases:
+                result = await search(client, alias)
+                hit, = result["results"]
+                self.assertEqual(hit["matched_sense"]["sense_id"], phrase.sense_id)
+                self.assertEqual(hit["matched_phrase"], {
+                    "spelling": phrase.spelling, "sense_id": phrase.sense_id,
+                    "translation_zh": phrase.zh, "translation_en": phrase.en})
+                self.assertEqual(client.repository.match_senses.await_args.kwargs["gloss_hashes"],
+                                 (phrase.text_hash,))
+        client.rewriter.select_senses.assert_not_awaited()
+        self.assertEqual(phrase_options("在某个截止日期之后", client.repository.phrase_index), ())
+        self.assertEqual(phrase_options("并非在某个截止日期之后", client.repository.phrase_index), (after,))
+
     async def test_full_expression_can_win_over_a_contradictory_fragment(self):
         phrase = PhraseGloss("voor bijna niets", 18, "hash18", "几乎没花钱", "for almost nothing", None)
         hits = [sense(17, "gratis", "免费地", "free of charge", .73),

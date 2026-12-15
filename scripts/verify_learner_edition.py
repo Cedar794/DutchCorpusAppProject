@@ -216,6 +216,7 @@ async def validate(db, options):
               (select count(*) from learner.form_senses where edition=$1) form_senses,
               (select count(*) from learner.phrases where edition=$1) phrases,
               (select count(*) from learner.phrase_glosses where edition=$1) phrase_glosses,
+              (select count(*) from learner.phrase_aliases where edition=$1) phrase_aliases,
               (select count(*) from learner.articles where edition=$1) articles,
               (select count(*) from learner.citations where edition=$1) citations,
               (select count(*) from learner.meanings m where edition=$1 and not exists
@@ -284,6 +285,10 @@ async def validate(db, options):
                 report['phrase_glosses'] += 1
                 match = repo.phrase_index[phrase_key(spelling)][phrase['sense_id']]
                 require(match.public() == phrase, ('wrong phrase gloss', spelling, lid))
+                for alias in match.aliases:
+                    target = repo.phrase_index.get(phrase_key(alias), {}).get(phrase['sense_id'])
+                    require(target == match, ('ambiguous phrase alias', spelling, lid, alias))
+                    report['phrase_aliases'] += 1
         for form in entry['forms']['items']:
             sid = form.get('sense_id')
             others = form.get('alternatives', [])
@@ -337,7 +342,7 @@ async def validate(db, options):
         EntryResponse.model_validate(linked, strict=True)
         require(linked['requested_lemma_id'] == old and linked['lemma_id'] == current, ('redirect',old))
     for k in ('meanings','corpus','expressions','articles','readings','form_senses','phrases','phrase_glosses',
-              'citations','supplemental'):
+              'phrase_aliases','citations','supplemental'):
         require(report[k] == totals[k], (k,report[k],totals[k]))
     if not options.skip_links:
         for j, (sid, target) in enumerate(source_senses):

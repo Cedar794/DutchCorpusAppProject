@@ -453,6 +453,17 @@ def compile_edition(base, edition, draft):
         phrase_glosses[phrase] = (edition, phrase, zh, en, nl or None)
     if phrase_glosses.keys() != {phrase for _, phrase, _ in phrases.values()}:
         raise ValueError('Each collocation must have a matching translation')
+    phrase_aliases = {}
+    for phrase, alias in read_lines(base / 'phrase-aliases.tsv'):
+        if (phrase not in phrase_glosses or not alias or alias != clean(alias) or len(alias) > 512
+                or MARKER.search(alias) or re.search('[;；]', alias) or not any(c.isalpha() for c in alias)):
+            raise ValueError(f'Invalid collocation alias for {phrase}')
+        _, _, zh, en, nl = phrase_glosses[phrase]
+        known = [phrase, *re.split('[;；]', zh), *re.split('[;；]', en), *re.split('[;；]', nl or '')]
+        key = (phrase, alias.casefold())
+        if key in phrase_aliases or key[1] in {x.strip().casefold() for x in known}:
+            raise ValueError(f'Duplicate collocation alias for {phrase}')
+        phrase_aliases[key] = (edition, phrase, alias)
     corpus = []
     for eid, (lid, zh) in keyed(base / 'corpus.tsv', 2).items():
         lid = int(lid)
@@ -482,7 +493,8 @@ def compile_edition(base, edition, draft):
                redirects=len(aliases), additions=len(additions), form_senses=len(form_senses),
                withheld=sum(1 for d in decisions if d[2] is None), examples=sum(len(s['examples']) for s in review),
                forms=len(selected), added_forms=len(supplements), corpus=len(corpus),
-               expressions=len(expressions), phrases=len(phrases), inputs=len(texts), issues=len(issues),
+               expressions=len(expressions), phrases=len(phrases), phrase_aliases=len(phrase_aliases),
+               inputs=len(texts), issues=len(issues),
                relation_reviews=len(relations), retained=sum(bool(row[-2]) for row in relations)))
     if draft:
         return
@@ -510,6 +522,7 @@ def compile_edition(base, edition, draft):
             ('form_senses', [(edition, lid, form, sid) for (lid, form), sid in form_senses.items()]),
             ('phrases', phrases.values()),
             ('phrase_glosses', phrase_glosses.values()),
+            ('phrase_aliases', phrase_aliases.values()),
             ('relation_reviews', relations),
             ('corpus', corpus), ('expressions', expressions),
             ('redirects', [(edition, lid, other, sid) for lid, (other, sid) in aliases.items()])
@@ -521,7 +534,7 @@ def compile_edition(base, edition, draft):
         # small pilot can otherwise cause a quadratic nested loop on first load.
         for name in ('words', 'meanings', 'decisions', 'forms', 'form_additions',
                      'corpus', 'expressions', 'redirects', 'citations', 'articles', 'readings',
-                     'form_senses', 'phrases', 'phrase_glosses', 'relation_reviews'):
+                     'form_senses', 'phrases', 'phrase_glosses', 'phrase_aliases', 'relation_reviews'):
             print(f'analyze learner.{name};', file=f)
         print(f"select learner.check_relations('{edition}');", file=f)
         print('commit;', file=f)

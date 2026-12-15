@@ -256,6 +256,22 @@ class CompilationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'citation scope|reference'):
                 self.compile()
 
+    def test_search_only_aliases_require_a_matching_published_collocation(self):
+        (self.base / 'phrases.tsv').write_text('aanwezig zijn|1\n')
+        (self.base / 'phrase-glosses.tsv').write_text('aanwezig zijn|在场|be present|er zijn\n')
+        aliases = self.base / 'phrase-aliases.tsv'
+        for bad in ('ontbreken|出席', 'aanwezig zijn|', 'aanwezig zijn|在场', 'aanwezig zijn|BE PRESENT',
+                    'aanwezig zijn|er zijn', 'aanwezig zijn|出席；到场', 'aanwezig zijn|#aigc',
+                    'aanwezig zijn|到场\naanwezig zijn|到场'):
+            aliases.write_text(bad + '\n')
+            with self.assertRaisesRegex(ValueError, 'collocation alias'):
+                self.compile()
+        aliases.write_text('aanwezig zijn|到场\n')
+        self.compile()
+        with gzip.open(self.base / 'release-1' / 'edition.sql.gz', 'rt') as f:
+            sql = f.read()
+        self.assertIn('copy learner.phrase_aliases from stdin with (format csv);\nrelease-1,aanwezig zijn,到场\n', sql)
+
     def test_collocation_links_are_unique_and_point_at_published_meanings(self):
         path = self.base/'phrases.tsv'
         path.write_text('aanwezig zijn|1\n')

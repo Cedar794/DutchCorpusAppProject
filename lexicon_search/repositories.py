@@ -191,7 +191,10 @@ class SearchRepository:
         self.readings = readings
         phrases: dict[int, dict[str, PhraseGloss]] = {}
         for r in await connection.fetch("""
-            select m.lemma_id,p.phrase,p.sense_id,m.text_hash,g.zh,g.en,g.equivalents_nl
+            select m.lemma_id,p.phrase,p.sense_id,m.text_hash,g.zh,g.en,g.equivalents_nl,
+                   array(select a.alias from learner.phrase_aliases a
+                          where a.edition=p.edition and a.phrase=p.phrase
+                          order by a.alias) as aliases
             from learner.phrases p join learner.meanings m using (edition,sense_id)
             left join learner.phrase_glosses g on g.edition=p.edition and g.phrase=p.phrase
             where p.edition=$1 and m.text_hash is not null order by m.ordinal,p.phrase,m.sense_id
@@ -200,7 +203,8 @@ class SearchRepository:
             if word and word.recommend:
                 phrase = r["phrase"]
                 phrases.setdefault(word.lemma_id, {})[phrase] = PhraseGloss(
-                    phrase, r["sense_id"], r["text_hash"], r["zh"], r["en"], r["equivalents_nl"])
+                    phrase, r["sense_id"], r["text_hash"], r["zh"], r["en"], r["equivalents_nl"],
+                    tuple(r["aliases"]))
                 forms.append(FormSummary(None, phrase, normalize_query(phrase), word, False, 0,
                                          is_phrase=True))
         self.phrases = phrases
