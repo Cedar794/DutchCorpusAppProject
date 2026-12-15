@@ -253,7 +253,9 @@ async def validate(db, options):
         print('relations', report['relation_reviews'], report['unique_directed_links'], flush=True)
         print('usage', report['usage_cases'], report['linked_forms'], report['alternative_links'], flush=True)
     references = {}
-    for i, word in enumerate(words):
+    # The pagination sample includes every hundredth entry. Database row
+    # order can vary across identical restores, so sample by stable ID order.
+    for i, word in enumerate(sorted(words, key=lambda item: item.lemma_id)):
         lid = word.lemma_id
         result = await service.lookup(word.lemma)
         LookupResponse.model_validate(result, strict=True)
