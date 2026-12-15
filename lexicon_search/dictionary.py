@@ -35,8 +35,12 @@ class DictionaryIndex:
                 accent_entries[accent_key(form.form_norm)].append(candidate)
                 accent_entries[punctuation_key(form.form_norm)].append(candidate)
                 prefixes = _prefixes(form.form_norm)
-                if form.is_phrase and "’" in form.form_norm:
-                    prefixes.extend(p for p in _prefixes(form.form_norm.replace("’", "'")) if "'" in p)
+                if form.is_phrase and ("’" in form.form_norm or "'" in form.form_norm):
+                    # Mobile keyboards often substitute a typographic apostrophe.
+                    # Index each written variant once, keeping the published spelling.
+                    plain = form.form_norm.replace("’", "'")
+                    prefixes = list(dict.fromkeys(
+                        prefixes + _prefixes(plain) + _prefixes(plain.replace("'", "’"))))
                 for prefix in prefixes:
                     prefix_entries[prefix].append(candidate)
 
@@ -97,7 +101,7 @@ def _prefixes(value: str) -> list[str]:
 def _suggestion(item: LookupCandidate, query: str) -> LookupCandidate:
     """The prefix index stores full spellings. Only a completed word is exact."""
     full = normalize_query(item.form or item.lemma.lemma)
-    if full == query or (item.match_type == "phrase" and full.replace("’", "'") == query):
+    if full == query or (item.match_type == "phrase" and full.replace("’", "'") == query.replace("’", "'")):
         return item
     score = dictionary_score(
         exact_match=False, normalized_similarity_value=len(query) / max(len(full), 1),

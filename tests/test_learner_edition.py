@@ -40,12 +40,16 @@ class IndexTests(unittest.TestCase):
 
     def test_apostrophes_in_collocations_are_interchangeable(self):
         word = LemmaSummary(1, 'vieren', 'vieren', 1, 300)
-        index = DictionaryIndex.from_rows([word], [
-            FormSummary(None, 'met z’n vieren', 'met z’n vieren', word, False, 0, is_phrase=True)
-        ])
-        for query in ('met z’n vieren', "met z'n vieren"):
-            self.assertEqual(index.lookup(query)[0].form, 'met z’n vieren')
-            self.assertEqual(index.suggest(query[:8])[0].form, 'met z’n vieren')
+        spellings = ('met z’n vieren', "met z'n vieren")
+        for stored in spellings:
+            index = DictionaryIndex.from_rows([word], [
+                FormSummary(None, stored, stored, word, False, 0, is_phrase=True)
+            ])
+            for query in spellings:
+                with self.subTest(stored=stored, query=query):
+                    self.assertEqual(index.lookup(query)[0].form, stored)
+                    self.assertEqual(index.suggest(query[:8])[0].form, stored)
+                    self.assertEqual(index.suggest(query)[0].score, index.lookup(query)[0].score)
 
     def test_exact_spelling_and_unambiguous_alternatives(self):
         ed = LemmaSummary(1, 'Ed', 'ed', None, 100)

@@ -64,7 +64,7 @@ CASES = """877 David PROPN 大卫
 916 controle NOUN 检查 监督 掌控
 4065 reeds ADV 已经
 68 bij ADP,ADJ,NOUN 旁边 蜜蜂 清醒
-983 rechts ADJ,ADV,NOUN 右边 右翼
+983 rechts ADJ,ADV,NOUN 右侧的 右翼 惯用右手
 1043 koningin NOUN 女王 王后 寡居 蜂王
 3153 oorzaak NOUN 原因
 691 zak NOUN 袋子 口袋 袋状器官
@@ -113,6 +113,7 @@ INFLECTIONS = (
     ('kennisje', 'kennis', '熟人'), ('wijsjes', 'wijs', '旋律'),
     ('verzetje', 'verzet', '消遣'), ('briljantje', 'briljant', '钻石'),
     ('rechtser', 'rechts', '右翼'), ('rechtsere', 'rechts', '右翼'),
+    ('linkser', 'links', '左翼'), ('linksere', 'links', '左翼'),
     ('grager', 'graag', '热切'), ('gragere', 'graag', '热切'),
     ('gatjes', 'gat', '屁股'), ('ietsjes', 'iets', '稍微'),
     ('Franken', 'frank', '法兰克人'), ('Slaven', 'slaaf', '斯拉夫人'),
@@ -131,6 +132,25 @@ SAME_SPELLING = {
     'bevatten': 'bevat', 'bewegen': 'bewogen',
 }
 COLLOCATIONS = (
+    ('het koud hebben', 'hebben', '感到'), ('ik heb het koud', 'hebben', '感到'),
+    ('het warm hebben', 'hebben', '感到'), ('het druk hebben', 'hebben', '感到'),
+    ('honger hebben', 'hebben', '饿'), ('ik krijg het koud', 'krijgen', '开始'),
+    ('pas twee', 'pas', '仅仅'), ('pas net', 'pas', '仅仅'),
+    ('ik heb pas twee pagina’s gelezen', 'pas', '仅仅'),
+    ('tien over acht', 'over', '报时'), ('tien voor acht', 'voor', '报时'),
+    ('kwart over drie', 'over', '报时'), ('kwart voor drie', 'voor', '报时'),
+    ('half drie', 'half', '半点'), ('weer thuis', 'weer', '恢复'),
+    ('hoe laat', 'hoe', '程度'), ('hoe laat is het', 'hoe', '程度'),
+    ('hoe oud ben je', 'hoe', '程度'), ('hoe lang', 'hoe', '程度'),
+    ('hoelang duurt het', 'hoelang', '多久'), ('op zoek naar', 'op zoek', '寻找'),
+    ('uiterst rechtse', 'rechts', '右侧'),
+    ('de linker deur', 'linker', '左侧的'), ('de rechter deur', 'rechter', '右侧的'),
+    ('het meest rechtse raam', 'rechts', '右侧的'), ('het meest linkse raam', 'links', '左侧的'),
+    ('de meest rechtse knop', 'rechts', '右侧的'), ('de meest linkse knop', 'links', '左侧的'),
+    ('een linkse partij', 'links', '左翼'), ('een rechtse partij', 'rechts', '右翼'),
+    ('linksaf gaan', 'linksaf', '向左'), ('rechtsaf gaan', 'rechtsaf', '向右'),
+    ('sla hier links af', 'links', '向左'), ('sla hier rechts af', 'rechts', '向右'),
+    ('links afslaan', 'links', '向左'),
     ('een abonnement nemen', 'abonnement', '订阅'), ('de sleutel tot succes', 'sleutel', '关键'),
     ('voor het ontbijt', 'ontbijt', '早餐'), ('na het ontbijt', 'ontbijt', '早餐'),
     ('voor de lunch', 'lunch', '午餐'), ('na de lunch', 'lunch', '午餐'),
@@ -228,8 +248,35 @@ async def check_definition_scope(service):
     return sum(map(len, cases.values()))
 
 
+async def check_directions(service):
+    for stem, side, wing, hand in (('links', '左侧的', '左翼', '惯用左手'),
+                                  ('rechts', '右侧的', '右翼', '惯用右手')):
+        # The same attributive spelling occurs in directions and politics.
+        match = (await service.lookup(stem + 'e'))['best_match']
+        check(match and match['lemma'] == stem and not match.get('reading'),
+              stem, 'ambiguous adjective')
+        entry = await service.entry(match['lemma_id'], sense_limit=50)
+        adjectives = [row for row in entry['senses']['items'] if row['pos'] == 'ADJ']
+        for term in (side, wing, hand):
+            check(any(term in row['translation_zh'] for row in adjectives), stem, term)
+        spatial = next(row for row in adjectives if side in row['translation_zh'])
+        check('比利时' in spatial['usage_note'] and any(
+            'meest ' + stem + 'e ' in e['ex_nl'] for e in spatial['examples']['items']),
+            stem, 'spatial adjective example or usage')
+        hit = (await service.lookup(stem + 'af'))['best_match']
+        turn = (await service.entry(hit['lemma_id']))['senses']['items'][0]
+        check(stem + ' afslaan' in turn['usage_note'] and any(
+            'ga je ' + stem + 'af' in e['ex_nl'] for e in turn['examples']['items']),
+            stem, 'split separable verb and direction adverb')
+    golf = (await service.entry(821, sense_limit=50))['senses']['items']
+    check(any(s['sense_id'] == 14804 and s['article'] == 'de' and any(
+              'de links ' in e['ex_nl'] for e in s['examples']['items']) for s in golf),
+          'links', 'golf course as a standalone noun')
+
+
 async def verify_usage(service):
     await check_auxiliary_and_corpus(service)
+    await check_directions(service)
     scope_cases = await check_definition_scope(service)
     tested = set()
     for line in CASES:
@@ -345,6 +392,8 @@ async def verify_usage(service):
         'voer': ('饲料', {'voeren', 'varen'}), 'wees': ('孤儿', {'zijn', 'wijzen'}),
         'bekende': ('熟人', {'bekend', 'bekennen'}), 'schijntje': ('价钱', {'schijn'}),
         'bewogen': ('动荡', {'bewegen'}), 'bedankt': ('谢谢', {'bedanken'}),
+        'linker': ('左侧的', {'link', 'links'}), 'rechter': ('法官', {'recht'}),
+        'rechtshandig': ('惯用右手', set()), 'treinstation': ('火车站', set()),
     }
     for spelling, (meaning, others) in separate.items():
         match = (await service.lookup(spelling))['best_match']
